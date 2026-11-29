@@ -2,9 +2,9 @@ use rclrs::*;
 use ros_env::geometry_msgs::msg::Twist;
 use std::sync::Arc;
 
-use super::command::SafetyLock;
 use super::drive::Drive;
-use super::protocol;
+use super::g23::protocol;
+use super::safety::SafetyLock;
 
 /// cmd_vel gets its own worker (the equivalent of an rclcpp MutuallyExclusive callback group):
 /// the high-rate command stream runs on its own thread and is never blocked by a service.

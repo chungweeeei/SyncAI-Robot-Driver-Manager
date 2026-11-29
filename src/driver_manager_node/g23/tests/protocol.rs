@@ -1,6 +1,3 @@
-//! Unit tests of `protocol.rs`, included from there with `#[path]`: still a child module of
-//! `protocol`, so `use super::*` reaches its private items.
-
 use super::*;
 
 fn sections(line: &str) -> (Sections, Vec<ParseWarning>) {

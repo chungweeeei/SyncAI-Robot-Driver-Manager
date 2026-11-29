@@ -1,6 +1,3 @@
-//! Unit tests of `health.rs`, included from there with `#[path]`: still a child module of
-//! `health`, so `use super::*` reaches its private items.
-
 use super::*;
 
 const THRESHOLDS: Thresholds = Thresholds {

@@ -1,6 +1,6 @@
 //! The DEEP Robotics Lynx M20's control protocol, as pure functions.
 //!
-//! Like `protocol.rs` (the G23 gait controller's ASCII), nothing here touches a socket, a Node
+//! Like `g23/protocol.rs` (the G23 gait controller's ASCII), nothing here touches a socket, a Node
 //! or a ROS message type, so all of it runs under `cargo test` without a robot.
 //!
 //! Source: "Lynx M20 Series Software Development Manual (Beta)" V0.0.9-0 (2025-08-21), section 1
@@ -245,5 +245,5 @@ pub fn timestamp(unix_secs: u64) -> String {
 }
 
 #[cfg(test)]
-#[path = "tests/m20_protocol.rs"]
+#[path = "tests/protocol.rs"]
 mod tests;

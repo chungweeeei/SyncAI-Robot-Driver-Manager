@@ -1,49 +1,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
 
 use rclrs::*;
 use ros_env::std_msgs::msg::Bool;
-
-use super::health::SensorHealth;
-use super::session::UdpSession;
-
-const LOG_THROTTLE: Duration = Duration::from_secs(1);
-
-/// Sends ASCII commands to the gait controller.
-///
-/// UDP has no acknowledgement: a successful `send` only means the datagram reached the kernel,
-/// not that the controller received it. A dropped command is simply lost: nothing retries it
-/// and nothing notices. Every send, and every local failure, is counted in `health` for the
-/// monitor's command row.
-pub struct CommandLink {
-    session: UdpSession,
-    health: Arc<SensorHealth>,
-    logger: Logger,
-}
-
-impl CommandLink {
-    pub fn new(session: UdpSession, health: Arc<SensorHealth>, logger: Logger) -> Self {
-        Self {
-            session,
-            health,
-            logger,
-        }
-    }
-
-    pub fn send(&self, command: &str) {
-        let result = self.session.socket.send(command.as_bytes());
-        self.health.record_command(result.is_ok());
-        if let Err(e) = result {
-            log_warn!(
-                self.logger.throttle(LOG_THROTTLE),
-                "[Command] send {:?} to {:?} failed: {e}",
-                command.trim_end(),
-                self.session.peer_addr,
-            );
-        }
-    }
-}
 
 /// While engaged, `set_motion_key` only lets ESTOP through and cmd_vel is dropped without
 /// sending anything; only the `set_safety_lock` service (with `false`) releases it.
@@ -119,4 +78,11 @@ impl SafetyLock {
             log_error!(&state.logger, "[Safety] publish safety_locked failed: {e}");
         }
     }
+}
+
+/// `safety_locked`: whether the safety lock is engaged. Published only when it changes (plus
+/// once at startup), so it is reliable + transient local depth 1: a late subscriber still
+/// gets the current state.
+pub fn create_safety_locked(node: &Node) -> Result<Publisher<Bool>, RclrsError> {
+    node.create_publisher("safety_locked".keep_last(1).reliable().transient_local())
 }

@@ -19,6 +19,8 @@
 
 use std::fmt;
 
+use super::super::battery::{Battery, ChargeState};
+
 /// Number of values in each JOINT_* section (quadruped: 4 legs x 3 DOF)
 pub const NUM_DOF: usize = 12;
 
@@ -67,11 +69,6 @@ const KEYWORDS: [&str; 10] = [
 const BMS_FULL_VALUES: usize = 18;
 const BMS_MIN_VALUES: usize = 8;
 const BMS_CELL_FIRST: usize = 11;
-const BMS_NUM_CELLS: usize = 8;
-
-/// Below this current magnitude [A] the pack is neither charging nor discharging; the same
-/// deadband bms.rs uses for its own mode code
-const BMS_IDLE_CURRENT: f32 = 0.1;
 
 /// Clears the **controller's** own safety lock (sent by `set_safety_lock` with `false`).
 ///
@@ -145,47 +142,6 @@ pub fn motion_key_command(key: &str) -> Option<&'static str> {
 // ---------------------------------------------------------------------------
 // Telemetry
 // ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Battery {
-    pub voltage: f32,
-    pub current: f32,
-    /// State of charge as reported by the BMS, 0-100 (not 0-1)
-    pub soc: f32,
-    /// Mean of the thermistors that reported a value; NaN if none did
-    pub temperature: f32,
-    pub charge_state: ChargeState,
-    /// Per-cell voltages, only when the packet carries all of them; a cell bms.rs has not read
-    /// yet is NaN
-    pub cells: Option<[f32; BMS_NUM_CELLS]>,
-    /// Remaining charge [Ah]; None on the G23, whose BMS packet does not carry it (the M20's
-    /// does, `m20_battery.rs`)
-    pub charge: Option<f32>,
-    /// Nominal capacity [Ah]; None on the G23, as `charge`
-    pub design_capacity: Option<f32>,
-}
-
-/// Derived from the current sign (BatteryState: negative while discharging) rather than
-/// bms.rs's mode field, which checks the CHG FET bit first. That bit is also set during normal
-/// discharge, so the mode field can read "charging" while the robot is walking.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChargeState {
-    Charging,
-    Discharging,
-    Idle,
-}
-
-impl ChargeState {
-    pub fn from_current(current: f32) -> Self {
-        if current > BMS_IDLE_CURRENT {
-            Self::Charging
-        } else if current < -BMS_IDLE_CURRENT {
-            Self::Discharging
-        } else {
-            Self::Idle
-        }
-    }
-}
 
 /// A non-BMS datagram; sections that are absent or fail to parse are None
 #[derive(Debug, Default, PartialEq)]

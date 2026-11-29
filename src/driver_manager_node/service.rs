@@ -7,12 +7,13 @@ use ros_env::syncai_common::srv::{
 };
 use std::sync::Arc;
 
-use super::command::{CommandLink, SafetyLock};
 use super::drive::{Drive, M20_UNSUPPORTED};
-use super::m20_link::M20Link;
-use super::m20_protocol;
-use super::parameters::VelocityScale;
-use super::protocol;
+use super::g23::command::CommandLink;
+use super::g23::parameters::VelocityScale;
+use super::g23::protocol;
+use super::m20::link::M20Link;
+use super::m20::protocol as m20_protocol;
+use super::safety::SafetyLock;
 
 /// The four services share one worker (the equivalent of an rclcpp MutuallyExclusive callback
 /// group): they run one at a time, but on a different thread from the cmd_vel worker, so the

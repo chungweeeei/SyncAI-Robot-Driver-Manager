@@ -1,6 +1,3 @@
-//! Unit tests of `m20_protocol.rs`, included from there with `#[path]`: still a child module of
-//! `m20_protocol`, so `use super::*` reaches its private items.
-
 use super::*;
 
 #[test]

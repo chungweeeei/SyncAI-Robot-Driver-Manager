@@ -1,6 +1,3 @@
-//! Unit tests of `parameters.rs`, included from there with `#[path]`: still a child module of
-//! `parameters`, so `use super::*` reaches its private items.
-
 use super::*;
 
 #[test]

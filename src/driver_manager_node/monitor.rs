@@ -8,9 +8,9 @@ use rclrs::*;
 use ros_env::livox_ros_driver2::msg::CustomMsg;
 use ros_env::sensor_msgs::msg::{CompressedImage, Imu, PointCloud2};
 
-use super::command::SafetyLock;
 use super::health::{self, SensorHealth, Status, Thresholds};
 use super::parameters::LidarMsgType;
+use super::safety::SafetyLock;
 
 // Statuses are re-evaluated this often, so a transition is logged within half a second of the
 // stream crossing its timeout. The thread sleeps in short steps to notice shutdown quickly.

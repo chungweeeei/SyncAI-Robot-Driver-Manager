@@ -1,6 +1,3 @@
-//! Unit tests of `m20_link.rs`, included from there with `#[path]`: still a child module of
-//! `m20_link`, so `use super::*` reaches its private items.
-
 use super::*;
 
 fn loopback(cmd_timeout: Duration) -> (M20Link, UdpSocket) {

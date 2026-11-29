@@ -1,6 +1,3 @@
-//! Unit tests of `m20_battery.rs`, included from there with `#[path]`: still a child module of
-//! `m20_battery`, so `use super::*` reaches its private items.
-
 use super::*;
 
 const TEMPS_A: [f32; 3] = [28.7, 31.7, 29.2];

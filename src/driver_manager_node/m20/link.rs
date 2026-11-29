@@ -7,8 +7,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rclrs::*;
 
-use super::health::SensorHealth;
-use super::m20_protocol as m20;
+use super::super::health::SensorHealth;
+use super::protocol as m20;
 
 const LOG_THROTTLE: Duration = Duration::from_secs(1);
 // The manual recommends 20 Hz for axis commands (1.2.5)
@@ -300,5 +300,5 @@ impl Shared {
 }
 
 #[cfg(test)]
-#[path = "tests/m20_link.rs"]
+#[path = "tests/link.rs"]
 mod tests;

@@ -1,6 +1,3 @@
-//! Unit tests of `service.rs`, included from there with `#[path]`: still a child module of
-//! `service`, so `use super::*` reaches its private items.
-
 use std::net::UdpSocket;
 use std::time::Duration;
 

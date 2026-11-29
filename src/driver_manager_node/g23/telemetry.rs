@@ -8,13 +8,14 @@ use std::time::{Duration, Instant};
 
 use rclrs::*;
 use ros_env::builtin_interfaces::msg::Time as TimeMsg;
+use ros_env::sensor_msgs::msg::BatteryState;
 use ros_env::std_msgs::msg::Int32MultiArray;
 use ros_env::syncai_common::msg::{IMUState, MotorState, MotorStates};
 
-use super::health::SensorHealth;
-use super::protocol::{self, Battery, JOINT_NAMES, NUM_DOF, Sections, Telemetry};
-use super::publishers::{self, Publishers};
-use super::session::UdpSession;
+use super::super::battery::{self, Battery};
+use super::super::health::SensorHealth;
+use super::super::session::UdpSession;
+use super::protocol::{self, JOINT_NAMES, NUM_DOF, Sections, Telemetry};
 
 // Sleeps in the kernel's recv while idle, but wakes every 100 ms to check `running`
 const RECV_TIMEOUT: Duration = Duration::from_millis(100);
@@ -25,6 +26,35 @@ const LOG_THROTTLE: Duration = Duration::from_secs(1);
 // one. motor_states_low_rate carries every telemetry joint section that falls due on this
 // period (20 Hz) for them; motor_states itself keeps the full rate for anything that needs it.
 const MOTOR_STATES_LOW_RATE_PERIOD: Duration = Duration::from_millis(50);
+
+/// What the telemetry thread publishes, all of it the G23's: an M20 has none of these topics but
+/// `battery_state`, which its battery forwarder publishes.
+pub struct Publishers {
+    pub imu: Publisher<IMUState>,
+    pub motor_states: Publisher<MotorStates>,
+    // `motor_states` thinned to MOTOR_STATES_LOW_RATE_PERIOD for the consumers that only show
+    // it: syncai_robot_state (1 Hz RobotState) and the backend's 3D model
+    pub motor_states_low_rate: Publisher<MotorStates>,
+    pub battery_state: Publisher<BatteryState>,
+    // data[0] = policy state, data[1] = motion state (see RobotLowLevelMode.msg in syncai_common)
+    pub mode: Publisher<Int32MultiArray>,
+}
+
+impl Publishers {
+    pub fn create(node: &Node) -> Result<Self, RclrsError> {
+        Ok(Self {
+            imu: node.create_publisher("imu".sensor_data_qos())?,
+            motor_states: node.create_publisher("motor_states".sensor_data_qos())?,
+            // Same QoS as motor_states, so a subscriber moves over by changing only the name
+            motor_states_low_rate: node
+                .create_publisher("motor_states_low_rate".sensor_data_qos())?,
+            battery_state: battery::create_battery_state(node)?,
+            // Reliable depth 10, same as the C++ version: syncai_robot_state subscribes to
+            // `mode` as reliable, which a best-effort publisher would not match
+            mode: node.create_publisher("mode".keep_last(10))?,
+        })
+    }
+}
 
 /// Handle to the telemetry receive thread. The thread owns the telemetry socket and the
 /// publishers; dropping the handle stops the thread and joins it, which also closes the socket.
@@ -132,7 +162,7 @@ impl TelemetryLoop {
     }
 
     fn publish_battery(&self, battery: &Battery) {
-        let msg = publishers::battery_state_msg(battery, self.stamp());
+        let msg = battery::battery_state_msg(battery, self.stamp());
         self.publish(&self.publishers.battery_state, msg, "battery_state");
 
         log_debug!(
@@ -252,6 +282,6 @@ impl TelemetryLoop {
     }
 
     fn stamp(&self) -> TimeMsg {
-        publishers::stamp_now(&self.clock)
+        battery::stamp_now(&self.clock)
     }
 }

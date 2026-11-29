@@ -4,15 +4,15 @@ use rclrs::*;
 use ros_env::drdds::msg::BatteryData;
 use ros_env::sensor_msgs::msg::BatteryState;
 
-use super::m20_battery::{self, PackReading};
-use super::publishers;
+use super::super::battery::{battery_state_msg, create_battery_state, stamp_now};
+use super::battery::{PackReading, combine};
 
 const LOG_THROTTLE: Duration = Duration::from_secs(10);
 
 /// The Lynx M20's `battery_state`: the vendor's `/BATTERY_DATA` (`drdds/msg/BatteryData`)
 /// re-published as the `sensor_msgs/BatteryState` the G23's telemetry thread publishes, on the
 /// same topic with the same QoS, so `syncai_robot_state` and charge.xml's `WaitForCharging` read
-/// either robot alike. The packs are combined in `m20_battery.rs`.
+/// either robot alike. The packs are combined in `battery.rs`.
 ///
 /// One Worker of its own: one message a second, and nothing else on it to wait behind.
 pub struct M20BatteryForwarder {
@@ -23,7 +23,7 @@ pub struct M20BatteryForwarder {
 impl M20BatteryForwarder {
     pub fn create(node: &Node, topic: &str) -> Result<Self, RclrsError> {
         let worker = node.create_worker(Forwarder {
-            publisher: publishers::create_battery_state(node)?,
+            publisher: create_battery_state(node)?,
             clock: node.get_clock(),
             logger: node.logger().clone(),
             first: true,
@@ -63,7 +63,7 @@ impl Forwarder {
             })
             .collect();
 
-        let Some(battery) = m20_battery::combine(&packs) else {
+        let Some(battery) = combine(&packs) else {
             log_warn!(
                 self.logger.throttle(LOG_THROTTLE),
                 "[M20Battery] /BATTERY_DATA has no pack with a voltage ({} slots); \
@@ -74,7 +74,7 @@ impl Forwarder {
         };
 
         // Our clock, not the message's: the vendor sends a zero stamp (robot01, 2026-11-24)
-        let msg = publishers::battery_state_msg(&battery, publishers::stamp_now(&self.clock));
+        let msg = battery_state_msg(&battery, stamp_now(&self.clock));
         if let Err(e) = self.publisher.publish(msg) {
             log_warn!(
                 self.logger.throttle(LOG_THROTTLE),

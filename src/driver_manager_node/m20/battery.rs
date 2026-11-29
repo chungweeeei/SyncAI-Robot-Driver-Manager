@@ -1,6 +1,6 @@
 //! **Pure** Lynx M20 battery functions: the vendor's `/BATTERY_DATA` packs -> one `Battery`.
-//! No ROS message types (the subscription in `m20_battery_forwarder.rs` copies each
-//! `drdds/msg/BatteryDataValue` into a `PackReading`); unit tested (`tests/m20_battery.rs`).
+//! No ROS message types (the subscription in `battery_forwarder.rs` copies each
+//! `drdds/msg/BatteryDataValue` into a `PackReading`); unit tested (`tests/battery.rs`).
 //!
 //! `/BATTERY_DATA` (`drdds/msg/BatteryData`, 1 Hz, reliable, published by the M20's own stack on
 //! domain 0) carries one `BatteryDataValue` per pack. The M20 has two packs in parallel: on
@@ -9,7 +9,7 @@
 //! battery: what `syncai_robot_state` and charge.xml's `WaitForCharging` want is "the robot's
 //! battery", not a pack.
 
-use super::protocol::{Battery, ChargeState};
+use super::super::battery::{Battery, ChargeState};
 
 /// One pack of `/BATTERY_DATA`, in the BMS's raw units (`BatteryDataValue.msg`)
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -111,5 +111,5 @@ pub fn combine(packs: &[PackReading]) -> Option<Battery> {
 }
 
 #[cfg(test)]
-#[path = "tests/m20_battery.rs"]
+#[path = "tests/battery.rs"]
 mod tests;

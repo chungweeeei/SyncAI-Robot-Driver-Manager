@@ -1,38 +1,34 @@
-mod command;
+mod battery;
 mod drive;
+mod g23;
 mod health;
-mod m20_battery;
-mod m20_battery_forwarder;
-mod m20_link;
-mod m20_protocol;
+mod m20;
 mod monitor;
 mod parameters;
-mod protocol;
-mod publishers;
+mod safety;
 mod service;
 mod session;
 mod subscriber;
-mod telemetry;
 
 use std::error::Error;
 use std::sync::Arc;
 
 use rclrs::*;
 
-use command::{CommandLink, SafetyLock};
 use drive::Drive;
+use g23::command::CommandLink;
+use g23::parameters::{G23Parameters, VelocityScale};
+use g23::telemetry::{Publishers, TelemetryWorker};
 use health::SensorHealth;
-use m20_battery_forwarder::M20BatteryForwarder;
-use m20_link::M20Link;
+use m20::battery_forwarder::M20BatteryForwarder;
+use m20::link::M20Link;
+use m20::parameters::M20Parameters;
 use monitor::{LidarTopics, MonitorWorker, SensorSubscriptions};
-use parameters::{
-    G23Parameters, M20Parameters, MonitorConfig, Protocol, RobotProtocol, VelocityScale,
-};
-use publishers::Publishers;
+use parameters::{MonitorConfig, Protocol, RobotProtocol};
+use safety::SafetyLock;
 use service::{ServiceContext, Services};
 use session::UdpSession;
 use subscriber::{CmdVelContext, Subscribers};
-use telemetry::TelemetryWorker;
 
 /// The boundary between ROS 2 and the gait controller: nothing below this node is ROS.
 ///
@@ -152,7 +148,7 @@ impl DriverManagerNode {
         let drive = Arc::new(drive);
 
         let safety = Arc::new(SafetyLock::new(
-            publishers::create_safety_locked(&node)?,
+            safety::create_safety_locked(&node)?,
             node.logger().clone(),
         ));
 
