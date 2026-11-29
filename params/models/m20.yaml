@@ -25,28 +25,14 @@
     # against /odom the way the G23's scale_* were (hold a few plateaus, divide).
     max_vx: 2.0    # m/s
     max_vy: 1.0    # m/s
-    # max_wz is also the scale the yaw_map tables below were measured at: their
-    # commands are angular.z values sent through THIS divisor. 1.5 with those
-    # tables (robot01, 2026-11-27) sent every turn ~1.3x what they meant -- a
-    # 0.1 rad/s correction turned the body at ~0.6 -- and a stair landing's
-    # in-place turn hunted +-15-22 deg eight times in 9 s. Change it only with
-    # tables re-measured at the new value.
+    # max_wz is also the scale syncai_controller's yaw_response table was
+    # measured at (its params/models/m20.yaml): 1.5 tried on robot01 sent every
+    # turn ~1.3x what was meant. Change the two together.
     max_wz: 2.0    # rad/s
 
-    # The yaw dead band is NOT compensated here (2026-11-27; the code is kept,
-    # m20_protocol.rs YawMap, its tables default to empty = off). The gait
-    # does not turn below ~0.5 rad/s and jumps to 0.3-0.5 at 0.6 (open-loop
-    # steps, record/m20_stair_1127/t5_turn_response): an inverse table here
-    # (c02aa2f) cannot straighten a jump, only move it -- with a threshold at
-    # 0.05 and then 0.2 a command just above it turned the body ~1.4x what
-    # was asked and just below it nothing, and MPPI weaved +-5 deg on a
-    # straight line (t6_weave). The response is in the controller's motion
-    # model instead (syncai_controller params/models/m20.yaml yaw_response,
-    # syncai_util/yaw_response.hpp), which needs angular.z sent as asked:
-    # keep these tables empty while that is set. The first tables, for the
-    # record (rate wanted -> angular.z sent, at max_wz 2.0):
-    #   left  [0.0, 0.31, 0.53, 0.94] -> [0.55, 0.6, 0.7, 1.0]
-    #   right [0.0, 0.5, 0.94] -> [0.55, 0.6, 1.0]
+    # The gait's yaw dead band (nothing below ~0.5 rad/s) is not compensated
+    # here: the controller's motion model has the measured response and needs
+    # angular.z sent as asked (README, "Driving a Lynx M20").
 
     # cmd_vel is re-sent at 20 Hz (the manual's rate) while younger than this,
     # then the robot is sent zero three times. The backend's teleop publishes at
