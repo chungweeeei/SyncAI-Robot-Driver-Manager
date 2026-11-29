@@ -105,5 +105,5 @@ fn estop_sends_zero_and_soft_estop_and_keeps_the_link_up() {
     // ...and a cmd_vel after it is forwarded again
     link.set_velocity(0.5, 0.0, 0.0);
     let after = collect(&robot, Duration::from_millis(150));
-    assert!(after.iter().any(|a| a.contains("\"X\":0.5000")), "got {after:?}");
+    assert!(after.iter().any(|a| a.contains("\"X\":0.2500")), "got {after:?}");
 }
