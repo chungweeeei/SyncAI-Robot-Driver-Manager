@@ -40,7 +40,11 @@ fn robot01_reading() {
     assert!(close(b.soc, 48.5), "soc {}", b.soc);
     assert!(close(b.charge.unwrap(), 4.69));
     assert!(close(b.design_capacity.unwrap(), 9.0));
-    assert!(close(b.temperature, 176.8 / 6.0), "temperature {}", b.temperature);
+    assert!(
+        close(b.temperature, 176.8 / 6.0),
+        "temperature {}",
+        b.temperature
+    );
     assert_eq!(b.charge_state, ChargeState::Discharging);
     assert_eq!(b.cells, None);
 }

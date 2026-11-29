@@ -118,11 +118,8 @@ impl DriverManagerNode {
                     velocity_scale.angular_left.get(),
                     velocity_scale.angular_right.get(),
                 );
-                let command = CommandLink::new(
-                    command_session,
-                    Arc::clone(&health),
-                    node.logger().clone(),
-                );
+                let command =
+                    CommandLink::new(command_session, Arc::clone(&health), node.logger().clone());
                 (
                     Drive::G23 {
                         command,
@@ -142,7 +139,8 @@ impl DriverManagerNode {
                     "[DriverManagerNode] M20: protocol to {} from {}; full scale vx {:.2} m/s, \
                      vy {:.2} m/s, wz {:.2} rad/s; cmd_vel timeout {:.2} s",
                     config.target,
-                    link.local_addr().map_or_else(|e| e.to_string(), |a| a.to_string()),
+                    link.local_addr()
+                        .map_or_else(|e| e.to_string(), |a| a.to_string()),
                     config.max_vx,
                     config.max_vy,
                     config.max_wz,
@@ -191,7 +189,10 @@ impl DriverManagerNode {
             Endpoint::G23(_) => None,
             Endpoint::M20(m20_parameters) => {
                 let topic = m20_parameters.battery_topic.get();
-                log_info!(node.logger(), "[DriverManagerNode] M20: battery_state from {topic}");
+                log_info!(
+                    node.logger(),
+                    "[DriverManagerNode] M20: battery_state from {topic}"
+                );
                 Some(M20BatteryForwarder::create(&node, &topic)?)
             }
         };

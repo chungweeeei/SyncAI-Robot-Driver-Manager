@@ -145,7 +145,13 @@ pub fn gait_items(param: i32) -> String {
 /// and Stair gaits (manual 1.2.5). Each value is clamped to [-1, 1] again here, so nothing out of
 /// range reaches the wire whatever the caller did.
 pub fn axis_items(x: f64, y: f64, yaw: f64) -> String {
-    let c = |v: f64| if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 };
+    let c = |v: f64| {
+        if v.is_finite() {
+            v.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        }
+    };
     format!(
         "{{\"X\":{:.4},\"Y\":{:.4},\"Z\":0.0,\"Roll\":0.0,\"Pitch\":0.0,\"Yaw\":{:.4}}}",
         c(x),

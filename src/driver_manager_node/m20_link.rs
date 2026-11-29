@@ -104,14 +104,16 @@ impl M20Link {
             threads: Vec::with_capacity(2),
         };
         // Pushed one at a time so a failed second spawn still stops and joins the first (Drop)
-        link.threads.push(thread::Builder::new().name("m20_send".into()).spawn({
-            let shared = Arc::clone(&shared);
-            move || shared.send_loop()
-        })?);
-        link.threads.push(thread::Builder::new().name("m20_recv".into()).spawn({
-            let shared = Arc::clone(&shared);
-            move || shared.recv_loop(&recv_socket)
-        })?);
+        link.threads
+            .push(thread::Builder::new().name("m20_send".into()).spawn({
+                let shared = Arc::clone(&shared);
+                move || shared.send_loop()
+            })?);
+        link.threads
+            .push(thread::Builder::new().name("m20_recv".into()).spawn({
+                let shared = Arc::clone(&shared);
+                move || shared.recv_loop(&recv_socket)
+            })?);
         Ok(link)
     }
 
@@ -148,7 +150,8 @@ impl M20Link {
                 &m20::usage_mode_items(m20::USAGE_MODE_REGULAR),
             );
         }
-        self.shared.send(m20::MOTION_STATE, &m20::motion_state_items(param));
+        self.shared
+            .send(m20::MOTION_STATE, &m20::motion_state_items(param));
     }
 
     /// Sends one gait switch (`GaitParam`), once, with no acknowledgement: the receive thread
@@ -270,7 +273,8 @@ impl Shared {
             };
 
             let asdu = m20::parse_packet(&buf[..n]);
-            self.health.record_telemetry(self.config.target, asdu.is_none());
+            self.health
+                .record_telemetry(self.config.target, asdu.is_none());
             let Some(asdu) = asdu else {
                 continue;
             };
