@@ -146,8 +146,7 @@ impl TelemetryLoop {
     }
 
     fn publish_sections(&self, s: &Sections) {
-        // TODO: monitor JOINT_TEMP for overheat and trigger a safety shutdown (thresholds in
-        //       SafetyLock::trigger).
+        // TODO: nothing acts on a JOINT_TEMP overheat (README, "Known limitations").
 
         if s.has_imu() {
             let msg = IMUState {

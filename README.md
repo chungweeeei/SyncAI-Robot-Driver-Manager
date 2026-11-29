@@ -451,6 +451,16 @@ Distros that `ros2_rust` currently ships a `.repos` file for: `humble`, `jazzy`,
 
 ## Known limitations
 
+* **Nothing engages the safety lock automatically.** It changes only through `set_safety_lock`,
+  and no condition lies the robot down. Two triggers are still to be designed, for both robots:
+  * Joint overheat. The reference implementation's `JOINT_TEMP` thresholds: >= 75 °C warn,
+    >= 95 °C lie down, >= 115 °C ESTOP. This node publishes the temperatures and acts on none.
+  * Low battery. `syncai_robot_state` judges it (`WARNING` below 20 %, cleared above 25 %) but
+    only reports, and this node has no service for it to call.
+
+  An earlier `SafetyLock::trigger` (engage, then lie down) had no caller and sent the G23's
+  `MODE X` directly; it was removed, and a trigger written now should go through `set_motion_key`'s
+  path so it works on either robot.
 * All nodes currently run in the same container. If they are split into several containers later,
   they must share a Docker network and the same `ROS_DOMAIN_ID`.
 * No GUI (RViz / rqt). Using one needs X11 forwarding set up separately (XQuartz on macOS).

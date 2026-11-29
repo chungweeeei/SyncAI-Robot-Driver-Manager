@@ -81,8 +81,8 @@ pub fn stamp_now(clock: &Clock) -> TimeMsg {
 
 /// `safety_locked`: whether the safety lock is engaged. Published only when it changes (plus
 /// once at startup), so it is reliable + transient local depth 1: a late subscriber still
-/// gets the current state. Owned by `SafetyLock`, not `Publishers`, because the lock changes
-/// on the services worker as well as the telemetry thread.
+/// gets the current state. Owned by `SafetyLock`, not `Publishers`: the lock changes on the
+/// services worker, not on the telemetry thread.
 pub fn create_safety_locked(node: &Node) -> Result<Publisher<Bool>, RclrsError> {
     node.create_publisher("safety_locked".keep_last(1).reliable().transient_local())
 }

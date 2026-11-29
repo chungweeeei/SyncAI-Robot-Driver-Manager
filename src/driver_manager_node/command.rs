@@ -6,7 +6,6 @@ use rclrs::*;
 use ros_env::std_msgs::msg::Bool;
 
 use super::health::SensorHealth;
-use super::protocol;
 use super::session::UdpSession;
 
 const LOG_THROTTLE: Duration = Duration::from_secs(1);
@@ -49,8 +48,8 @@ impl CommandLink {
 /// While engaged, `set_motion_key` only lets ESTOP through and cmd_vel is dropped without
 /// sending anything; only the `set_safety_lock` service (with `false`) releases it.
 ///
-/// No automatic trigger is wired yet (low battery and JOINT_TEMP overheat are both still TODO),
-/// so today it is only engaged from outside through `set_safety_lock` (with `true`).
+/// Nothing engages it automatically (README, "Known limitations"): only `set_safety_lock` with
+/// `true` does, and that sends the robot no command.
 /// Also, unlike the reference implementation, set_policy_mode is **not** gated by it.
 ///
 /// Every state change is published on the latched `safety_locked` topic (see
@@ -107,30 +106,9 @@ impl SafetyLock {
         was_engaged
     }
 
-    /// Engages the lock and lies the robot down (MODE X). The swap is an atomic check-and-set,
-    /// so concurrent triggers act exactly once.
-    /// Safe to call from the telemetry thread.
-    // TODO: wire up the triggers. JOINT_TEMP thresholds from the reference implementation:
-    //       >= 75 °C warn, >= 95 °C lie down, >= 115 °C ESTOP.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no safety trigger is wired yet")
-    )]
-    pub fn trigger(&self, reason: &str, command: &CommandLink, logger: &Logger) {
-        if !self.engaged.swap(true, Ordering::AcqRel) {
-            log_error!(logger, "[Safety] !!! SAFETY TRIGGERED: {reason} !!!");
-            log_error!(
-                logger,
-                "[Safety] Executing LieDown [MODE X] and blocking control"
-            );
-            command.send(protocol::LIE_DOWN_COMMAND);
-            self.publish_state();
-        }
-    }
-
     /// Publishes the state as it is *now*, not the value the caller swapped in. The read
-    /// happens under the mutex, so the last publish always follows the last swap: when a
-    /// trigger and a release race, the latched message still ends up matching `engaged`.
+    /// happens under the mutex, so the last publish always follows the last swap: when an
+    /// engage and a release race, the latched message still ends up matching `engaged`.
     fn publish_state(&self) {
         let Some(state) = &self.state else { return };
         let _order = state.order.lock().unwrap_or_else(PoisonError::into_inner);

@@ -59,16 +59,13 @@ fn unknown_motion_key_sends_nothing() {
 }
 
 #[test]
-fn safety_lock_lies_down_once_and_only_lets_estop_through() {
+fn engaged_safety_lock_only_lets_estop_through() {
     let (command, listener) = loopback_link();
     let safety = SafetyLock::default();
-    let logger = Logger::default();
 
-    safety.trigger("test", &command, &logger);
-    safety.trigger("test again", &command, &logger);
+    assert!(safety.engage());
+    assert!(!safety.engage());
     assert!(safety.is_engaged());
-    assert_eq!(recv(&listener), protocol::LIE_DOWN_COMMAND);
-    assert_nothing_received(&listener);
 
     let resp = set_motion_key(&command, &safety, "1");
     assert!(!resp.success);

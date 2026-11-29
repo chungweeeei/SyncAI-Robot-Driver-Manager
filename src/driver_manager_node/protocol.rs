@@ -73,9 +73,6 @@ const BMS_NUM_CELLS: usize = 8;
 /// deadband bms.rs uses for its own mode code
 const BMS_IDLE_CURRENT: f32 = 0.1;
 
-/// Lies the robot down; sent when the safety lock is triggered
-pub const LIE_DOWN_COMMAND: &str = "MODE X\n";
-
 /// Clears the **controller's** own safety lock (sent by `set_safety_lock` with `false`).
 ///
 /// The controller engages that lock on ESTOP, on `MODE R` (damping, motion key 3), when it judges
@@ -369,10 +366,7 @@ impl SectionParser<'_> {
         Some(out)
     }
 
-    // TODO: trigger a safety shutdown when soc < 20%. The judgement has moved to
-    //       syncai_robot_state (RobotStatus::WARNING below 20%, cleared above 25%); what is
-    //       missing is the actuation: that node only reports, and this one exposes no service
-    //       for it to call, so nothing lies the robot down yet.
+    // TODO: nothing lies the robot down on a low battery (README, "Known limitations").
     fn battery(&mut self) -> Option<Battery> {
         let got = self.tokens.len() - 1;
         if got < BMS_MIN_VALUES {

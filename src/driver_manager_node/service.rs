@@ -28,8 +28,8 @@ pub struct Services {
 /// Payload of the services worker; every callback receives `&mut ServiceContext`.
 ///
 /// Everything in it is an Arc or otherwise thread-safe, because it is also used outside the
-/// worker: cmd_vel reads the drive (and the G23's velocity scales in it), and the telemetry
-/// thread will need to trigger the safety lock.
+/// worker: cmd_vel reads the drive (and the G23's velocity scales in it) and the safety lock,
+/// and the monitor thread reads the lock too.
 pub struct ServiceContext {
     pub drive: Arc<Drive>,
     pub safety: Arc<SafetyLock>,
@@ -167,9 +167,9 @@ fn set_policy_mode_m20(m20: &M20Link, safety: &SafetyLock, mode: u8) -> SetPolic
     }
 }
 
-/// `true` engages the lock, `false` releases it. Engaging only blocks control; unlike
-/// `SafetyLock::trigger` it sends no lie-down command. Setting the state it is already in is not
-/// an error, so `success` is always true and `message` says whether anything changed.
+/// `true` engages the lock, `false` releases it. Engaging only blocks control: it sends the
+/// robot nothing, not even a lie-down. Setting the state it is already in is not an error, so
+/// `success` is always true and `message` says whether anything changed.
 ///
 /// Releasing also sends `RESET_SAFETY`, **every time**, whether or not this node's lock was
 /// engaged: the controller locks itself (ESTOP, damping, a lost-control judgement) without this
