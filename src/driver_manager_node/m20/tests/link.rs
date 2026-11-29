@@ -111,3 +111,34 @@ fn estop_sends_zero_and_soft_estop_and_keeps_the_link_up() {
         "got {after:?}"
     );
 }
+
+#[test]
+fn driver_answers_the_keys_and_modes_it_has_a_meaning_for_and_refuses_the_rest() {
+    let (link, robot) = loopback(Duration::from_millis(200));
+    collect(&robot, Duration::from_millis(100)); // the startup heartbeat / mode
+
+    assert_eq!(link.send_motion_key("2"), Ok(()));
+    assert_eq!(
+        link.set_policy_mode(1),
+        Ok("Gait switch sent (GaitParam 0x1003)".to_owned())
+    );
+    assert_eq!(
+        link.send_motion_key("1"),
+        Err("Motion key '1' is not supported on the M20 (0 stand, 2 lie down, 4 ESTOP)".to_owned())
+    );
+    assert_eq!(
+        link.set_policy_mode(2),
+        Err("Policy mode 2 is not supported on the M20 (0 flat, 1 stairs)".to_owned())
+    );
+    assert_eq!(
+        link.safety_lock_support(),
+        Err("Not supported on the M20 (robot_protocol m20)")
+    );
+
+    let got = collect(&robot, Duration::from_millis(300));
+    assert!(got.iter().any(|a| a.contains("\"MotionParam\":4")));
+    assert!(got.iter().any(|a| a.contains("\"GaitParam\":4099")));
+    // The refused key and mode sent nothing
+    assert_eq!(count(&got, m20::MOTION_STATE), 1, "got {got:?}");
+    assert_eq!(count(&got, m20::GAIT), 1, "got {got:?}");
+}

@@ -5,6 +5,7 @@ use rclrs::*;
 
 use super::super::health::SensorHealth;
 use super::super::session::UdpSession;
+use super::protocol;
 
 const LOG_THROTTLE: Duration = Duration::from_secs(1);
 
@@ -29,7 +30,28 @@ impl CommandLink {
         }
     }
 
-    pub fn send(&self, command: &str) {
+    /// A velocity already scaled for the gait (`protocol::scale_velocity`)
+    pub fn axes(&self, vx: f64, vy: f64, wz: f64) {
+        self.send(&protocol::axes_command(vx, vy, wz));
+    }
+
+    /// `Err` is the refusal's message: an unknown key, nothing sent
+    pub fn motion_key(&self, key: &str) -> Result<(), String> {
+        let wire = protocol::motion_key_command(key)
+            .ok_or_else(|| format!("Unknown motion key '{key}'"))?;
+        self.send(wire);
+        Ok(())
+    }
+
+    pub fn policy_mode(&self, mode: u8) {
+        self.send(&protocol::policy_mode_command(mode));
+    }
+
+    pub fn reset_safety(&self) {
+        self.send(protocol::RESET_SAFETY_COMMAND);
+    }
+
+    fn send(&self, command: &str) {
         let result = self.session.socket.send(command.as_bytes());
         self.health.record_command(result.is_ok());
         if let Err(e) = result {
@@ -42,3 +64,7 @@ impl CommandLink {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/command.rs"]
+mod tests;

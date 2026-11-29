@@ -20,6 +20,7 @@
 use std::fmt;
 
 use super::super::battery::{Battery, ChargeState};
+use super::super::driver::{ESTOP_KEY, VelocityGains};
 
 /// Number of values in each JOINT_* section (quadruped: 4 legs x 3 DOF)
 pub const NUM_DOF: usize = 12;
@@ -80,28 +81,12 @@ const BMS_CELL_FIRST: usize = 11;
 /// stand up by itself.
 pub const RESET_SAFETY_COMMAND: &str = "RESET_SAFETY\n";
 
-/// The emergency-stop motion key. It is not a MODE character, and it is the only key let
-/// through while the safety lock is engaged.
-pub const ESTOP_KEY: &str = "4";
-
 // ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
 
 pub fn axes_command(vx: f64, vy: f64, wz: f64) -> String {
     format!("AXES {vx:.6} {vy:.6} {wz:.6}\n")
-}
-
-/// Per-direction cmd_vel -> AXES correction gains, a plain snapshot of the `VelocityScale`
-/// parameters
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct VelocityGains {
-    pub forward: f64,
-    pub backward: f64,
-    pub left: f64,
-    pub right: f64,
-    pub angular_left: f64,
-    pub angular_right: f64,
 }
 
 /// Scales a planar command `[vx, vy, wz]` by the gain for each component's direction, picked by

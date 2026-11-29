@@ -139,7 +139,7 @@ impl MonitorConfig {
     }
 }
 
-/// Which robot this node drives (`drive::Drive`): `"g23"` (default) or `"m20"`. Read once at
+/// Which robot this node drives (which `driver::RobotDriver`): `"g23"` (default) or `"m20"`. Read once at
 /// startup, since it decides which sockets and threads exist.
 pub struct RobotProtocol {
     pub value: ReadOnlyParameter<Arc<str>>,

@@ -1,5 +1,5 @@
 mod battery;
-mod drive;
+mod driver;
 mod g23;
 mod health;
 mod m20;
@@ -10,32 +10,27 @@ mod service;
 mod session;
 mod subscriber;
 
+use std::any::Any;
 use std::error::Error;
 use std::sync::Arc;
 
 use rclrs::*;
 
-use drive::Drive;
-use g23::command::CommandLink;
-use g23::parameters::{G23Parameters, VelocityScale};
-use g23::telemetry::{Publishers, TelemetryWorker};
+use driver::RobotDriver;
 use health::SensorHealth;
-use m20::battery_forwarder::M20BatteryForwarder;
-use m20::link::M20Link;
-use m20::parameters::M20Parameters;
 use monitor::{LidarTopics, MonitorWorker, SensorSubscriptions};
 use parameters::{MonitorConfig, Protocol, RobotProtocol};
 use safety::SafetyLock;
 use service::{ServiceContext, Services};
-use session::UdpSession;
 use subscriber::{CmdVelContext, Subscribers};
 
 /// The boundary between ROS 2 and the gait controller: nothing below this node is ROS.
 ///
-/// The `robot_protocol` parameter picks the robot (`Drive`): the G23 gait controller (two UDP
-/// sockets: telemetry in, ASCII commands out) or a DEEP Robotics Lynx M20 (one `M20Link`). Every
-/// socket is opened during construction; if any fails an error is returned, so the node never
-/// comes up half-connected.
+/// The `robot_protocol` parameter picks the robot, and with it the `RobotDriver` behind cmd_vel
+/// and the services: the G23 gait controller (`g23`: two UDP sockets, telemetry in, ASCII
+/// commands out) or a DEEP Robotics Lynx M20 (`m20`: one `M20Link`). Every socket is opened
+/// during construction; if any fails an error is returned, so the node never comes up
+/// half-connected.
 ///
 /// Threading (mirrors the callback groups of the C++ version):
 ///
@@ -53,31 +48,21 @@ use subscriber::{CmdVelContext, Subscribers};
 /// command link (from cmd_vel and the services) and the sensor worker write it, and the monitor
 /// thread reads it to print the stdout status table.
 pub struct DriverManagerNode {
-    // Fields drop in declaration order. The monitor and telemetry threads go first so they are
-    // joined (and the telemetry socket and publishers closed) before the workers and node
-    // handle are torn down.
+    // Fields drop in declaration order. The monitor thread and the robot's own background work
+    // (the G23's telemetry thread, the M20's battery forwarder) go first, so they are stopped
+    // before the workers and the node handle are torn down.
     _monitor: MonitorWorker,
-    /// G23 only: the M20 link receives on its own socket and publishes nothing
-    _telemetry: Option<TelemetryWorker>,
-    /// M20 only: its battery_state, which the G23's comes with `_telemetry`
-    _m20_battery: Option<M20BatteryForwarder>,
+    /// Whatever the robot keeps alive besides its driver (`g23::Background` or
+    /// `m20::Background`), held only to be dropped here. The driver itself is in the cmd_vel and
+    /// services workers.
+    _robot_background: Box<dyn Any>,
     _sensor_subscriptions: SensorSubscriptions,
     _subscribers: Subscribers,
     _services: Services,
-    // Parameters are undeclared when their handles drop, so they are kept for the node's life.
-    // The G23's scale_* live in Drive::G23 (held by the cmd_vel and service workers)
-    _endpoint: Endpoint,
+    // Parameters are undeclared when their handles drop, so they are kept for the node's life
     _robot_protocol: RobotProtocol,
     _monitor_config: MonitorConfig,
     _node: Node,
-}
-
-/// The robot's connection parameters, read once to open its sockets and kept only so they stay
-/// declared: only the robot's own set exists, so `ros2 param list` on an M20 shows no G23
-/// telemetry_* / command_* / scale_* and a G23 no motion_host_* / max_* / cmd_timeout
-enum Endpoint {
-    G23(G23Parameters),
-    M20(M20Parameters),
 }
 
 impl DriverManagerNode {
@@ -87,65 +72,18 @@ impl DriverManagerNode {
         let monitor_config = MonitorConfig::declare(&node)?;
         let health = Arc::new(SensorHealth::default());
 
-        // The G23 path opens its two sockets and the telemetry thread exactly as before; the M20
-        // path opens neither (nothing listens on the G23 ports) and one link of its own instead
-        let (drive, telemetry_session, endpoint) = match robot_protocol.protocol()? {
-            Protocol::G23 => {
-                let velocity_scale = VelocityScale::declare(&node)?;
-                let g23_parameters = G23Parameters::declare(&node)?;
-                let telemetry_session = UdpSession::listen(g23_parameters.telemetry_addr()?)
-                    .map_err(|e| format!("failed to open UDP telemetry socket: {e}"))?;
-                let command_addr = g23_parameters.command_addr()?;
-                let command_session = UdpSession::connect(command_addr)
-                    .map_err(|e| format!("failed to open UDP command socket: {e}"))?;
-                log_info!(
-                    node.logger(),
-                    "[DriverManagerNode] G23: telemetry on {}, command to {}",
-                    telemetry_session.local_addr,
-                    command_addr,
-                );
-                log_info!(
-                    node.logger(),
-                    "[DriverManagerNode] Speed scales F: {:.2}, B: {:.2}, L: {:.2}, R: {:.2}, TL: {:.2}, TR: {:.2}",
-                    velocity_scale.forward.get(),
-                    velocity_scale.backward.get(),
-                    velocity_scale.left.get(),
-                    velocity_scale.right.get(),
-                    velocity_scale.angular_left.get(),
-                    velocity_scale.angular_right.get(),
-                );
-                let command =
-                    CommandLink::new(command_session, Arc::clone(&health), node.logger().clone());
-                (
-                    Drive::G23 {
-                        command,
-                        scale: velocity_scale,
-                    },
-                    Some(telemetry_session),
-                    Endpoint::G23(g23_parameters),
-                )
-            }
-            Protocol::M20 => {
-                let m20_parameters = M20Parameters::declare(&node)?;
-                let config = m20_parameters.config()?;
-                let link = M20Link::open(config, Arc::clone(&health), node.logger().clone())
-                    .map_err(|e| format!("failed to open the M20 link: {e}"))?;
-                log_info!(
-                    node.logger(),
-                    "[DriverManagerNode] M20: protocol to {} from {}; full scale vx {:.2} m/s, \
-                     vy {:.2} m/s, wz {:.2} rad/s; cmd_vel timeout {:.2} s",
-                    config.target,
-                    link.local_addr()
-                        .map_or_else(|e| e.to_string(), |a| a.to_string()),
-                    config.max_vx,
-                    config.max_vy,
-                    config.max_wz,
-                    config.cmd_timeout.as_secs_f64(),
-                );
-                (Drive::M20(link), None, Endpoint::M20(m20_parameters))
-            }
-        };
-        let drive = Arc::new(drive);
+        // The one place that knows which robot this is: everything after it talks to `driver`
+        let (driver, robot_background): (Arc<dyn RobotDriver>, Box<dyn Any>) =
+            match robot_protocol.protocol()? {
+                Protocol::G23 => {
+                    let (driver, background) = g23::open(&node, &health)?;
+                    (driver, Box::new(background))
+                }
+                Protocol::M20 => {
+                    let (driver, background) = m20::open(&node, &health)?;
+                    (driver, Box::new(background))
+                }
+            };
 
         let safety = Arc::new(SafetyLock::new(
             safety::create_safety_locked(&node)?,
@@ -155,43 +93,18 @@ impl DriverManagerNode {
         let subscribers = Subscribers::create(
             &node,
             CmdVelContext {
-                drive: Arc::clone(&drive),
+                driver: Arc::clone(&driver),
                 safety: Arc::clone(&safety),
             },
         )?;
         let services = Services::create(
             &node,
             ServiceContext {
-                drive: Arc::clone(&drive),
+                driver,
                 safety: Arc::clone(&safety),
                 logger: node.logger().clone(),
             },
         )?;
-
-        let telemetry = match telemetry_session {
-            Some(session) => Some(TelemetryWorker::spawn(
-                session,
-                Publishers::create(&node)?,
-                Arc::clone(&health),
-                node.get_clock(),
-                node.logger().clone(),
-            )?),
-            None => None,
-        };
-
-        // battery_state on both robots, from whichever source the robot has: on a G23 the
-        // telemetry thread's BMS packet (Publishers above), on an M20 the vendor's topic
-        let m20_battery = match &endpoint {
-            Endpoint::G23(_) => None,
-            Endpoint::M20(m20_parameters) => {
-                let topic = m20_parameters.battery_topic.get();
-                log_info!(
-                    node.logger(),
-                    "[DriverManagerNode] M20: battery_state from {topic}"
-                );
-                Some(M20BatteryForwarder::create(&node, &topic)?)
-            }
-        };
 
         let lidar_cloud_topic = monitor_config.lidar_topic.get();
         let lidar_imu_topic = monitor_config.imu_topic.get();
@@ -224,12 +137,10 @@ impl DriverManagerNode {
 
         Ok(Self {
             _monitor: monitor,
-            _telemetry: telemetry,
-            _m20_battery: m20_battery,
+            _robot_background: robot_background,
             _sensor_subscriptions: sensor_subscriptions,
             _subscribers: subscribers,
             _services: services,
-            _endpoint: endpoint,
             _robot_protocol: robot_protocol,
             _monitor_config: monitor_config,
             _node: node,

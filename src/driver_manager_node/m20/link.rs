@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rclrs::*;
 
+use super::super::driver::RobotDriver;
 use super::super::health::SensorHealth;
 use super::protocol as m20;
 
@@ -121,19 +122,6 @@ impl M20Link {
         self.shared.socket.local_addr()
     }
 
-    /// Takes a cmd_vel [m/s, m/s, rad/s]; the send thread forwards it at 20 Hz until it is
-    /// `cmd_timeout` old
-    pub fn set_velocity(&self, vx: f64, vy: f64, wz: f64) {
-        let c = &self.shared.config;
-        let velocity = Velocity {
-            x: m20::velocity_ratio(vx, c.max_vx),
-            y: m20::velocity_ratio(vy, c.max_vy),
-            yaw: m20::velocity_ratio(wz, c.max_wz),
-            received: Instant::now(),
-        };
-        self.shared.axis().velocity = Some(velocity);
-    }
-
     /// Sends one motion-state switch (`MotionParam`). The current axis command and its trailing
     /// stops are dropped and one zero sent first, so the robot is not still being driven while it
     /// stands up, lies down or emergency-stops. The socket and the send thread are left as they
@@ -160,6 +148,47 @@ impl M20Link {
     /// already stands still before it asks for one.
     pub fn set_gait(&self, param: i32) {
         self.shared.send(m20::GAIT, &m20::gait_items(param));
+    }
+}
+
+/// The M20 behind the ROS interface. It answers the G23's own keys and modes where it has a
+/// meaning for them, so a caller written for the G23 drives it unchanged, and refuses the rest
+/// rather than guess.
+impl RobotDriver for M20Link {
+    /// The send thread forwards it at 20 Hz until it is `cmd_timeout` old
+    fn set_velocity(&self, vx: f64, vy: f64, wz: f64) {
+        let c = &self.shared.config;
+        let velocity = Velocity {
+            x: m20::velocity_ratio(vx, c.max_vx),
+            y: m20::velocity_ratio(vy, c.max_vy),
+            yaw: m20::velocity_ratio(wz, c.max_wz),
+            received: Instant::now(),
+        };
+        self.shared.axis().velocity = Some(velocity);
+    }
+
+    /// "0" stand, "2" lie down, "4" ESTOP (`m20::motion_param_for_key`); the G23's locomotion,
+    /// damping and MPC keys have no M20 counterpart
+    fn send_motion_key(&self, key: &str) -> Result<(), String> {
+        let param = m20::motion_param_for_key(key).ok_or_else(|| {
+            format!("Motion key '{key}' is not supported on the M20 (0 stand, 2 lie down, 4 ESTOP)")
+        })?;
+        self.set_motion_state(param);
+        Ok(())
+    }
+
+    /// A gait switch: 0 the flat (Basic) gait, 1 the stair gait (`m20::gait_param_for_policy`)
+    fn set_policy_mode(&self, mode: u8) -> Result<String, String> {
+        let param = m20::gait_param_for_policy(mode).ok_or_else(|| {
+            format!("Policy mode {mode} is not supported on the M20 (0 flat, 1 stairs)")
+        })?;
+        self.set_gait(param);
+        Ok(format!("Gait switch sent (GaitParam {param:#06x})"))
+    }
+
+    /// RESET_SAFETY is the G23 controller's, and nothing engages this node's lock on an M20
+    fn safety_lock_support(&self) -> Result<(), &'static str> {
+        Err("Not supported on the M20 (robot_protocol m20)")
     }
 }
 

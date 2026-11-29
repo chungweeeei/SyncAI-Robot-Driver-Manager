@@ -3,8 +3,8 @@ use std::error::Error;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use super::super::driver::VelocityGains;
 use super::super::parameters::socket_addr;
-use super::protocol::VelocityGains;
 
 /// Per-direction cmd_vel -> actual velocity correction gains.
 ///
@@ -60,6 +60,21 @@ impl VelocityScale {
             angular_left: self.angular_left.get(),
             angular_right: self.angular_right.get(),
         }
+    }
+
+    /// Sets all six; false when any was refused (a negative gain). The others are still set:
+    /// each is its own parameter.
+    pub fn set(&self, gains: VelocityGains) -> bool {
+        [
+            self.forward.set(gains.forward),
+            self.backward.set(gains.backward),
+            self.left.set(gains.left),
+            self.right.set(gains.right),
+            self.angular_left.set(gains.angular_left),
+            self.angular_right.set(gains.angular_right),
+        ]
+        .iter()
+        .all(Result::is_ok)
     }
 }
 
