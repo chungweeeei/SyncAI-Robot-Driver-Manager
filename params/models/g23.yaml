@@ -1,0 +1,52 @@
+# G23 (this stack's own quadruped): loaded after driver_manager_params.yaml
+# when the INI's [system] robot_model is g23, or has no robot_model at all
+# (launch/driver_manager.launch.py), and wins key by key. Only a G23's keys are
+# here: the node declares a robot's own parameters and no other's.
+/**:
+  ros__parameters:
+    # Also the code's default; named so that a robot speaks the G23 protocol
+    # because its INI says g23, not because nobody set anything.
+    robot_protocol: "g23"
+
+    # --- UDP session with the robot controller ---
+    # Local interface/port the node binds to receive telemetry datagrams.
+    telemetry_recv_ip: "192.168.1.103"
+    telemetry_recv_port: 50010
+    # Remote controller endpoint that outbound command datagrams are sent to.
+    command_target_ip: "192.168.1.120"
+    command_target_port: 50051
+
+    # --- Sensor monitor's lidar row ---
+    # The G23's Livox driver publishes CustomMsg (xfer_format 1) on livox/lidar
+    # and its IMU (sensor_msgs/Imu) on livox/imu, relative names resolving
+    # under /<robot_id>. monitor_lidar_type picks the subscription: livox
+    # (CustomMsg) or pointcloud2 (sensor_msgs/PointCloud2). These are also the
+    # code defaults; they are named here so this file says everything that is
+    # the G23's.
+    monitor_lidar_topic: "livox/lidar"
+    monitor_lidar_type: "livox"
+    monitor_imu_topic: "livox/imu"
+
+    # --- Per-direction velocity-scale correction ---
+    # The gait controller under-tracks cmd_vel, so each axis is multiplied by its
+    # direction's gain before the AXES datagram goes out. Forward and turn come
+    # from two navigation runs on robot01 and are a working correction, not a
+    # calibration: the runs do not agree with each other (README, "The G23's
+    # velocity scales", has them and the sweep that would settle it). Keep the
+    # nav-side commands modest until then (controller_server_params.yaml).
+    #
+    # Lateral and reverse stay at 1.0, UNMEASURED. FollowPath (MPPI, vx_min 0)
+    # never commands them, but the charge does: charge.xml's TrackPose with
+    # Charging strafes onto the tag's axis, and its back-off (Charging in MPC,
+    # ChargeBackOff in RL) drives backwards — those laws' floors were tuned on
+    # whatever these 1.0s give, so measure before changing either side.
+    #
+    # The turn gains are one calibration with the controller's MPPI wz_max
+    # 0.65 / in_place_wz_min 0.45 and RPP 3D's rotate_to_heading_angular_vel
+    # (syncai_controller's controller_server_params.yaml): change them together.
+    scale_fwd: 1.40      # 1.15 / 0.82
+    scale_back: 1.0      # unmeasured
+    scale_left: 1.0      # unmeasured
+    scale_right: 1.0     # unmeasured
+    scale_turn_l: 1.40   # 1.67 / 1.19
+    scale_turn_r: 1.40   # 1.67 / 1.19

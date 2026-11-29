@@ -1,8 +1,10 @@
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+use super::concurrency::lock;
 
 /// Rates are message counts over this trailing window. Two seconds keeps a 10 Hz lidar at a
 /// stable reading (20 samples) while a stream that stops still drops to 0 Hz within one report.
@@ -10,7 +12,7 @@ pub const RATE_WINDOW: Duration = Duration::from_secs(2);
 
 /// One sensor's health, as the status table and the transition log show it.
 ///
-/// Declared from best to worst: `Ord` is what picks the worse of the lidar's two streams.
+/// Declared from best to worst, so `Ord` / `max` give the worse of two statuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Status {
     Ok,
@@ -134,6 +136,7 @@ pub fn classify_command(snapshot: &StreamSnapshot, idle_after: Duration) -> Stat
 pub struct Thresholds {
     pub telemetry_timeout: Duration,
     pub lidar_timeout: Duration,
+    pub imu_timeout: Duration,
     pub camera_timeout: Duration,
     pub command_idle: Duration,
 }
@@ -151,6 +154,19 @@ pub struct SensorHealth {
     lidar_imu: Mutex<StreamStats>,
     camera: Mutex<StreamStats>,
 }
+
+/// How many rows `SensorHealth::rows` returns (telemetry, command, lidar, imu, camera)
+pub const ROW_COUNT: usize = 5;
+
+/// What every row reads before anything arrives, in `rows` order: the monitor starts from it
+/// so the first evaluation does not log a "transition" for a sensor that has not started yet
+pub const INITIAL_STATUSES: [Status; ROW_COUNT] = [
+    Status::NoData,
+    Status::Idle,
+    Status::NoData,
+    Status::NoData,
+    Status::NoData,
+];
 
 /// One line of the status table
 #[derive(Debug, Clone, PartialEq)]
@@ -196,18 +212,20 @@ impl SensorHealth {
         lock(&self.camera).record_value(Instant::now(), bytes as u64);
     }
 
-    /// The four rows of the table, in display order: telemetry, command, lidar, camera.
+    /// The rows of the table, in display order: telemetry, command, lidar, imu, camera.
     /// `safety_locked` is shown on the command row, since the lock is what gates that link.
-    pub fn rows(&self, now: Instant, thresholds: &Thresholds, safety_locked: bool) -> [Row; 4] {
+    pub fn rows(
+        &self,
+        now: Instant,
+        thresholds: &Thresholds,
+        safety_locked: bool,
+    ) -> [Row; ROW_COUNT] {
         let telemetry = lock(&self.telemetry).snapshot(now);
         let command = lock(&self.command).snapshot(now);
         let cloud = lock(&self.lidar_cloud).snapshot(now);
         let imu = lock(&self.lidar_imu).snapshot(now);
         let camera = lock(&self.camera).snapshot(now);
         let from = *lock(&self.telemetry_from);
-
-        let cloud_status = classify_stream(&cloud, thresholds.lidar_timeout);
-        let imu_status = classify_stream(&imu, thresholds.lidar_timeout);
 
         [
             Row {
@@ -234,21 +252,28 @@ impl SensorHealth {
                     if safety_locked { "ON" } else { "off" },
                 ),
             },
-            // The cloud and the IMU come in on different UDP ports from the MID360, so one can
-            // stop without the other; the row takes the worse of the two
+            // The cloud and the IMU are separate rows with their own timeouts: they can stop
+            // independently (on the G23 they come in on different UDP ports from the MID360,
+            // and the M20's /IMU is the vendor's, not the lidar's), and a row of its own gives
+            // the IMU its own rate and age
             Row {
                 name: "lidar",
-                status: cloud_status.max(imu_status),
+                status: classify_stream(&cloud, thresholds.lidar_timeout),
                 rate_hz: cloud.rate_hz,
                 age: cloud.age,
                 detail: format!(
-                    "points {}, imu {} {:.1} Hz",
+                    "points {}",
                     cloud
                         .last_value
                         .map_or_else(|| "-".to_owned(), |n| n.to_string()),
-                    imu_status.label(),
-                    imu.rate_hz,
                 ),
+            },
+            Row {
+                name: "imu",
+                status: classify_stream(&imu, thresholds.imu_timeout),
+                rate_hz: imu.rate_hz,
+                age: imu.age,
+                detail: format!("received {}", imu.total),
             },
             Row {
                 name: "camera",
@@ -297,185 +322,6 @@ pub fn format_age(age: Option<Duration>) -> String {
     age.map_or_else(|| "-".to_owned(), |a| format!("{:.2} s", a.as_secs_f64()))
 }
 
-/// A poisoned lock only means another thread panicked mid-update of plain counters; the data is
-/// still usable for a status display.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const THRESHOLDS: Thresholds = Thresholds {
-        telemetry_timeout: Duration::from_secs(1),
-        lidar_timeout: Duration::from_millis(500),
-        camera_timeout: Duration::from_secs(1),
-        command_idle: Duration::from_secs(1),
-    };
-
-    fn ms(n: u64) -> Duration {
-        Duration::from_millis(n)
-    }
-
-    #[test]
-    fn rate_counts_arrivals_within_the_window() {
-        let t0 = Instant::now();
-        let mut stats = StreamStats::default();
-        // 10 Hz for 3 s: only the last 2 s count
-        for i in 0..30 {
-            stats.record(t0 + ms(i * 100));
-        }
-        let snap = stats.snapshot(t0 + ms(2900));
-        assert!((snap.rate_hz - 10.0).abs() < 0.6, "rate {}", snap.rate_hz);
-        assert_eq!(snap.total, 30);
-        assert_eq!(snap.age, Some(Duration::ZERO));
-    }
-
-    #[test]
-    fn rate_drops_to_zero_after_the_stream_stops() {
-        let t0 = Instant::now();
-        let mut stats = StreamStats::default();
-        stats.record(t0);
-        let snap = stats.snapshot(t0 + RATE_WINDOW + ms(1));
-        assert_eq!(snap.rate_hz, 0.0);
-        assert_eq!(snap.total, 1);
-    }
-
-    #[test]
-    fn stream_status_follows_age() {
-        let t0 = Instant::now();
-        let mut stats = StreamStats::default();
-        assert_eq!(
-            classify_stream(&stats.snapshot(t0), ms(500)),
-            Status::NoData
-        );
-        stats.record(t0);
-        assert_eq!(
-            classify_stream(&stats.snapshot(t0 + ms(500)), ms(500)),
-            Status::Ok
-        );
-        assert_eq!(
-            classify_stream(&stats.snapshot(t0 + ms(501)), ms(500)),
-            Status::Stale
-        );
-    }
-
-    #[test]
-    fn command_status() {
-        let t0 = Instant::now();
-        let mut stats = StreamStats::default();
-        // Never sent anything is idle, not a failure
-        assert_eq!(
-            classify_command(&stats.snapshot(t0), ms(1000)),
-            Status::Idle
-        );
-        stats.record(t0);
-        assert_eq!(
-            classify_command(&stats.snapshot(t0 + ms(100)), ms(1000)),
-            Status::Ok
-        );
-        assert_eq!(
-            classify_command(&stats.snapshot(t0 + ms(1100)), ms(1000)),
-            Status::Idle
-        );
-        // A failure wins until it leaves the rate window
-        stats.record_error(t0 + ms(1200));
-        assert_eq!(
-            classify_command(&stats.snapshot(t0 + ms(1300)), ms(1000)),
-            Status::Error
-        );
-        let later = t0 + ms(1200) + RATE_WINDOW + ms(1);
-        assert_eq!(
-            classify_command(&stats.snapshot(later), ms(1000)),
-            Status::Idle
-        );
-        assert_eq!(stats.snapshot(later).total_errors, 1);
-    }
-
-    #[test]
-    fn status_order_is_best_to_worst() {
-        assert!(Status::Ok < Status::Stale);
-        assert!(Status::Stale < Status::NoData);
-        assert_eq!(Status::Ok.max(Status::NoData), Status::NoData);
-        assert!(Status::Idle.is_healthy());
-        assert!(!Status::Stale.is_healthy());
-    }
-
-    #[test]
-    fn rows_before_anything_arrives() {
-        let health = SensorHealth::default();
-        let rows = health.rows(Instant::now(), &THRESHOLDS, false);
-        let statuses: Vec<_> = rows.iter().map(|r| r.status).collect();
-        assert_eq!(
-            statuses,
-            [Status::NoData, Status::Idle, Status::NoData, Status::NoData]
-        );
-        assert_eq!(rows[1].detail, "sent 0, failed 0, safety_lock off");
-    }
-
-    #[test]
-    fn lidar_row_takes_the_worse_stream() {
-        let health = SensorHealth::default();
-        health.record_lidar_cloud(19_968);
-        let rows = health.rows(Instant::now(), &THRESHOLDS, true);
-        // Cloud is fine but the IMU never arrived
-        assert_eq!(rows[2].status, Status::NoData);
-        assert_eq!(rows[2].detail, "points 19968, imu NO DATA 0.0 Hz");
-        assert_eq!(rows[1].detail, "sent 0, failed 0, safety_lock ON");
-
-        health.record_lidar_imu();
-        let rows = health.rows(Instant::now(), &THRESHOLDS, false);
-        assert_eq!(rows[2].status, Status::Ok);
-    }
-
-    #[test]
-    fn rows_report_telemetry_source_and_camera_size() {
-        let health = SensorHealth::default();
-        let from: SocketAddr = "192.168.1.120:50051".parse().unwrap();
-        health.record_telemetry(from, false);
-        health.record_telemetry(from, true);
-        health.record_camera(100 * 1024);
-        health.record_command(true);
-        health.record_command(false);
-        let rows = health.rows(Instant::now(), &THRESHOLDS, false);
-
-        assert_eq!(rows[0].status, Status::Ok);
-        assert_eq!(
-            rows[0].detail,
-            "from 192.168.1.120:50051, parse warnings 1 (total 1)"
-        );
-        assert_eq!(rows[1].status, Status::Error);
-        assert_eq!(rows[1].detail, "sent 1, failed 1, safety_lock off");
-        assert_eq!(rows[3].status, Status::Ok);
-        assert_eq!(rows[3].detail, "last frame 100 KB");
-    }
-
-    #[test]
-    fn table_layout() {
-        let rows = [
-            Row {
-                name: "telemetry",
-                status: Status::Ok,
-                rate_hz: 49.8,
-                age: Some(ms(20)),
-                detail: "from -".into(),
-            },
-            Row {
-                name: "camera",
-                status: Status::NoData,
-                rate_hz: 0.0,
-                age: None,
-                detail: "last frame -".into(),
-            },
-        ];
-        let table = render_table(Duration::from_secs(3723), &rows);
-        assert_eq!(
-            table,
-            "[Monitor] Sensor status (uptime 01:02:03)\n\
-             \x20 SENSOR     STATUS        RATE       AGE  DETAIL\n\
-             \x20 telemetry  OK         49.8 Hz    0.02 s  from -\n\
-             \x20 camera     NO DATA     0.0 Hz         -  last frame -"
-        );
-    }
-}
+#[path = "tests/health.rs"]
+mod tests;

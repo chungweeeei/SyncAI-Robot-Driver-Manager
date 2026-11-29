@@ -7,13 +7,15 @@ use ros_env::syncai_common::srv::{
 };
 use std::sync::Arc;
 
-use super::command::{CommandLink, SafetyLock};
-use super::parameters::VelocityScale;
-use super::protocol;
+use super::driver::{ESTOP_KEY, RobotDriver, VelocityGains};
+use super::safety::SafetyLock;
 
-/// The four services share one worker (the equivalent of an rclcpp MutuallyExclusive callback
-/// group): they run one at a time, but on a different thread from the cmd_vel worker, so the
-/// two can run concurrently.
+/// The four services share one worker: they run one at a time, but on a different thread from
+/// the cmd_vel worker, so a service and a cmd_vel can run concurrently.
+///
+/// Nothing here knows which robot it serves. What a call sends, and whether the robot has a
+/// meaning for it at all, is the driver's (`driver.rs`); the safety lock and the wording of an
+/// accepted call are decided here, the same for every robot.
 pub struct Services {
     _worker: Worker<ServiceContext>,
     _set_policy: WorkerService<SetPolicyMode, ServiceContext>,
@@ -25,11 +27,10 @@ pub struct Services {
 /// Payload of the services worker; every callback receives `&mut ServiceContext`.
 ///
 /// Everything in it is an Arc or otherwise thread-safe, because it is also used outside the
-/// worker: cmd_vel reads the velocity scales, and the telemetry thread will need to trigger the
-/// safety lock.
+/// worker: cmd_vel uses the driver and reads the safety lock, and the monitor thread reads the
+/// lock too.
 pub struct ServiceContext {
-    pub velocity_scale: Arc<VelocityScale>,
-    pub command: Arc<CommandLink>,
+    pub driver: Arc<dyn RobotDriver>,
     pub safety: Arc<SafetyLock>,
     pub logger: Logger,
 }
@@ -42,29 +43,33 @@ impl Services {
             _set_policy: worker.create_service::<SetPolicyMode, _>(
                 "set_policy_mode",
                 |ctx: &mut ServiceContext, req: SetPolicyMode_Request| {
-                    ctx.command.send(&protocol::policy_mode_command(req.mode));
-                    SetPolicyMode_Response {
-                        success: true,
-                        message: "Policy updated".into(),
-                    }
+                    set_policy_mode(&*ctx.driver, &ctx.safety, req.mode)
                 },
             )?,
             _set_motion_key: worker.create_service::<SetMotionKey, _>(
                 "set_motion_key",
                 |ctx: &mut ServiceContext, req: SetMotionKey_Request| {
-                    set_motion_key(&ctx.command, &ctx.safety, &req.key)
+                    set_motion_key(&*ctx.driver, &ctx.safety, &req.key)
                 },
             )?,
             _set_speed_scale: worker.create_service::<SetSpeedScale, _>(
                 "set_speed_scale",
-                |ctx: &mut ServiceContext, req: SetSpeedScale_Request| {
-                    set_speed_scale(&ctx.velocity_scale, &ctx.logger, req)
+                // The response has no message field, so a refusal is only a false
+                |ctx: &mut ServiceContext, req: SetSpeedScale_Request| SetSpeedScale_Response {
+                    success: ctx.driver.set_speed_scale(VelocityGains {
+                        forward: req.fwd_scale,
+                        backward: req.back_scale,
+                        left: req.left_scale,
+                        right: req.right_scale,
+                        angular_left: req.turn_l_scale,
+                        angular_right: req.turn_r_scale,
+                    }),
                 },
             )?,
             _set_safety_lock: worker.create_service::<SetBool, _>(
                 "set_safety_lock",
                 |ctx: &mut ServiceContext, req: SetBool_Request| {
-                    set_safety_lock(&ctx.command, &ctx.safety, &ctx.logger, req.data)
+                    set_safety_lock(&*ctx.driver, &ctx.safety, &ctx.logger, req.data)
                 },
             )?,
             _worker: worker,
@@ -72,39 +77,61 @@ impl Services {
     }
 }
 
-fn set_motion_key(command: &CommandLink, safety: &SafetyLock, key: &str) -> SetMotionKey_Response {
+/// Gated by the safety lock only on a robot that asks for it (`RobotDriver::locks_policy_mode`):
+/// the M20's is a gait switch, which changes how the robot moves, and the G23's is left open as
+/// it always was (unlike the reference implementation).
+fn set_policy_mode(
+    driver: &dyn RobotDriver,
+    safety: &SafetyLock,
+    mode: u8,
+) -> SetPolicyMode_Response {
+    if driver.locks_policy_mode() && safety.is_engaged() {
+        return SetPolicyMode_Response {
+            success: false,
+            message: "LOCKED".into(),
+        };
+    }
+
+    let (success, message) = match driver.set_policy_mode(mode) {
+        Ok(message) => (true, message),
+        Err(message) => (false, message),
+    };
+    SetPolicyMode_Response { success, message }
+}
+
+fn set_motion_key(
+    driver: &dyn RobotDriver,
+    safety: &SafetyLock,
+    key: &str,
+) -> SetMotionKey_Response {
     let response = |success: bool, message: String| SetMotionKey_Response { success, message };
 
     // While locked only the emergency stop passes; unlock with set_safety_lock, not a motion key
-    if safety.is_engaged() && key != protocol::ESTOP_KEY {
+    if safety.is_engaged() && key != ESTOP_KEY {
         return response(false, "LOCKED".into());
     }
 
-    match protocol::motion_key_command(key) {
-        Some(wire) => {
-            command.send(wire);
-            if key == protocol::ESTOP_KEY {
-                response(true, "Emergency stop sent".into())
-            } else {
-                response(true, "Motion key sent".into())
-            }
-        }
-        None => response(false, format!("Unknown motion key '{key}'")),
+    match driver.send_motion_key(key) {
+        Ok(()) if key == ESTOP_KEY => response(true, "Emergency stop sent".into()),
+        Ok(()) => response(true, "Motion key sent".into()),
+        Err(refusal) => response(false, refusal),
     }
 }
 
-/// `true` engages the lock, `false` releases it. Engaging only blocks control; unlike
-/// `SafetyLock::trigger` it sends no lie-down command. Setting the state it is already in is not
-/// an error, so `success` is always true and `message` says whether anything changed.
+/// `true` engages the lock, `false` releases it. The lock is this node's, so it works the same
+/// on every robot: engaging only blocks control (cmd_vel, motion keys but ESTOP) and sends the
+/// robot nothing, not even a lie-down. Setting the state it is already in is not an error, so
+/// `success` is always true and `message` says whether anything changed.
 ///
-/// Releasing also sends `RESET_SAFETY`, **every time**, whether or not this node's lock was
-/// engaged: the controller locks itself (ESTOP, damping, a lost-control judgement) without this
-/// node knowing, and before this nothing on the ROS side could release that lock, so the robot sat
-/// in damping until the controller was restarted. On a controller that is not locked the command
-/// is benign: RL / MPC / lying down ignore the target it sets, and it only zeroes the velocity the
-/// controller holds, which the next cmd_vel restores.
+/// Releasing also resets the controller's own lock where the robot has one (the G23's
+/// `RESET_SAFETY`; the M20 has none and is sent nothing), **every time**, whether or not this
+/// node's lock was engaged: the controller locks itself (ESTOP, damping, a lost-control
+/// judgement) without this node knowing, and before this nothing on the ROS side could release
+/// that lock, so the robot sat in damping until the controller was restarted. On a controller
+/// that is not locked the command is benign: RL / MPC / lying down ignore the target it sets, and
+/// it only zeroes the velocity the controller holds, which the next cmd_vel restores.
 fn set_safety_lock(
-    command: &CommandLink,
+    driver: &dyn RobotDriver,
     safety: &SafetyLock,
     logger: &Logger,
     lock: bool,
@@ -119,16 +146,18 @@ fn set_safety_lock(
     } else {
         // Reset the controller first, so no cmd_vel let through by the release below reaches a
         // controller that is still forcing damping
-        command.send(protocol::RESET_SAFETY_COMMAND);
-        log_info!(
-            logger,
-            "[Safety] RESET_SAFETY sent; the controller waits for a stand command (motion key 0)"
-        );
-        if safety.release() {
+        let controller_reset = driver.reset_safety();
+        let released = safety.release();
+        if released {
             log_info!(logger, "[Safety] Safety lock released; control restored");
-            "Safety lock released and controller reset. Send motion key 0 to stand up."
-        } else {
-            "Controller reset. Send motion key 0 to stand up."
+        }
+        match (released, controller_reset) {
+            (true, true) => {
+                "Safety lock released and controller reset. Send motion key 0 to stand up."
+            }
+            (false, true) => "Controller reset. Send motion key 0 to stand up.",
+            (true, false) => "Safety lock released.",
+            (false, false) => "System was not locked.",
         }
     };
 
@@ -138,166 +167,6 @@ fn set_safety_lock(
     }
 }
 
-fn set_speed_scale(
-    scale: &VelocityScale,
-    logger: &Logger,
-    req: SetSpeedScale_Request,
-) -> SetSpeedScale_Response {
-    let success = [
-        scale.forward.set(req.fwd_scale),
-        scale.backward.set(req.back_scale),
-        scale.left.set(req.left_scale),
-        scale.right.set(req.right_scale),
-        scale.angular_left.set(req.turn_l_scale),
-        scale.angular_right.set(req.turn_r_scale),
-    ]
-    .iter()
-    .all(Result::is_ok);
-
-    log_info!(
-        logger,
-        "[SetSpeedScale] Speed scales {}: F: {:.2}, B: {:.2}, L: {:.2}, R: {:.2}, TL: {:.2}, TR: {:.2}",
-        if success {
-            "updated"
-        } else {
-            "partially rejected (must be >= 0.0)"
-        },
-        scale.forward.get(),
-        scale.backward.get(),
-        scale.left.get(),
-        scale.right.get(),
-        scale.angular_left.get(),
-        scale.angular_right.get(),
-    );
-
-    SetSpeedScale_Response { success }
-}
-
 #[cfg(test)]
-mod tests {
-    use std::net::UdpSocket;
-    use std::time::Duration;
-
-    use super::super::session::UdpSession;
-    use super::*;
-
-    /// A `CommandLink` connected to a loopback listener, plus the listener to read it from
-    fn loopback_link() -> (CommandLink, UdpSocket) {
-        let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
-        listener
-            .set_read_timeout(Some(Duration::from_secs(1)))
-            .unwrap();
-        let session = UdpSession::connect(listener.local_addr().unwrap()).unwrap();
-        (
-            CommandLink::new(session, Arc::default(), Logger::default()),
-            listener,
-        )
-    }
-
-    fn recv(listener: &UdpSocket) -> String {
-        let mut buf = [0u8; 64];
-        let n = listener.recv(&mut buf).unwrap();
-        String::from_utf8_lossy(&buf[..n]).into_owned()
-    }
-
-    fn assert_nothing_received(listener: &UdpSocket) {
-        let mut buf = [0u8; 64];
-        assert!(listener.recv(&mut buf).is_err(), "unexpected datagram");
-    }
-
-    #[test]
-    fn motion_key_is_sent_when_unlocked() {
-        let (command, listener) = loopback_link();
-        let safety = SafetyLock::default();
-
-        let resp = set_motion_key(&command, &safety, "0");
-        assert!(resp.success);
-        assert_eq!(resp.message, "Motion key sent");
-        assert_eq!(recv(&listener), "MODE Z\n");
-
-        let resp = set_motion_key(&command, &safety, protocol::ESTOP_KEY);
-        assert!(resp.success);
-        assert_eq!(resp.message, "Emergency stop sent");
-        assert_eq!(recv(&listener), "ESTOP\n");
-    }
-
-    #[test]
-    fn unknown_motion_key_sends_nothing() {
-        let (command, listener) = loopback_link();
-        let safety = SafetyLock::default();
-
-        let resp = set_motion_key(&command, &safety, "9");
-        assert!(!resp.success);
-        assert_eq!(resp.message, "Unknown motion key '9'");
-        assert_nothing_received(&listener);
-    }
-
-    #[test]
-    fn safety_lock_lies_down_once_and_only_lets_estop_through() {
-        let (command, listener) = loopback_link();
-        let safety = SafetyLock::default();
-        let logger = Logger::default();
-
-        safety.trigger("test", &command, &logger);
-        safety.trigger("test again", &command, &logger);
-        assert!(safety.is_engaged());
-        assert_eq!(recv(&listener), protocol::LIE_DOWN_COMMAND);
-        assert_nothing_received(&listener);
-
-        let resp = set_motion_key(&command, &safety, "1");
-        assert!(!resp.success);
-        assert_eq!(resp.message, "LOCKED");
-        assert_nothing_received(&listener);
-
-        let resp = set_motion_key(&command, &safety, protocol::ESTOP_KEY);
-        assert!(resp.success);
-        assert_eq!(recv(&listener), "ESTOP\n");
-
-        assert!(safety.release());
-        assert!(!safety.release());
-        assert!(set_motion_key(&command, &safety, "1").success);
-        assert_eq!(recv(&listener), "MODE C\n");
-    }
-
-    #[test]
-    fn set_safety_lock_engages_silently_and_releases_with_a_controller_reset() {
-        let (command, listener) = loopback_link();
-        let safety = SafetyLock::default();
-        let logger = Logger::default();
-
-        // Releasing while this node is not locked still resets the controller, which may have
-        // locked itself
-        let resp = set_safety_lock(&command, &safety, &logger, false);
-        assert!(resp.success);
-        assert_eq!(
-            resp.message,
-            "Controller reset. Send motion key 0 to stand up."
-        );
-        assert!(!safety.is_engaged());
-        assert_eq!(recv(&listener), "RESET_SAFETY\n");
-
-        let resp = set_safety_lock(&command, &safety, &logger, true);
-        assert!(resp.success);
-        assert_eq!(resp.message, "Safety lock engaged. Remote control blocked.");
-        assert!(safety.is_engaged());
-
-        let resp = set_safety_lock(&command, &safety, &logger, true);
-        assert!(resp.success);
-        assert_eq!(resp.message, "System was already locked.");
-        assert!(safety.is_engaged());
-
-        // Engaging from outside sends no lie-down, but still gates motion keys
-        assert!(!set_motion_key(&command, &safety, "1").success);
-        assert_nothing_received(&listener);
-
-        let resp = set_safety_lock(&command, &safety, &logger, false);
-        assert!(resp.success);
-        assert_eq!(
-            resp.message,
-            "Safety lock released and controller reset. Send motion key 0 to stand up."
-        );
-        assert!(!safety.is_engaged());
-        assert_eq!(recv(&listener), "RESET_SAFETY\n");
-        assert_nothing_received(&listener);
-    }
-}
+#[path = "tests/service.rs"]
+mod tests;

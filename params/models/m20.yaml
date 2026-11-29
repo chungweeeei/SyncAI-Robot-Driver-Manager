@@ -1,0 +1,57 @@
+# DEEP Robotics Lynx M20: loaded after driver_manager_params.yaml when the
+# INI's [system] robot_model is m20 (launch/driver_manager.launch.py), and wins
+# key by key. Only an M20's keys are here: the node declares a robot's own
+# parameters and no other's, so a G23 key set in this file is silently ignored.
+/**:
+  ros__parameters:
+    # The M20's protocol (16-byte header + JSON, manual V0.0.9-0). Behind the
+    # same ROS interface only stand (motion key "0"), lie down ("2"), ESTOP
+    # ("4"), cmd_vel and the gait switch (set_policy_mode 0 flat / 1 stairs)
+    # reach the robot; every other key and mode, and set_speed_scale, answer
+    # success: false. set_safety_lock works as on the G23 and sends nothing.
+    robot_protocol: "m20"
+
+    # The motion host's UDP protocol server, on the robot's internal LAN.
+    motion_host_ip: "10.21.31.103"
+    motion_host_port: 30000
+
+    # The axis command is a fraction [-1, 1] of the gait's maximum speed, so
+    # these are the cmd_vel values that map to a full-scale command. UNMEASURED:
+    # picked above what the basic gait is likely to reach, so a command maps
+    # to a smaller fraction than it should, never a larger one. Calibrate them
+    # against /odom the way the G23's scale_* were (hold a few plateaus, divide).
+    max_vx: 2.0    # m/s
+    max_vy: 1.0    # m/s
+    # max_wz is also the scale syncai_controller's yaw_response table was
+    # measured at (its params/models/m20.yaml): 1.5 tried on robot01 sent every
+    # turn ~1.3x what was meant. Change the two together.
+    max_wz: 2.0    # rad/s
+
+    # The gait's yaw dead band (nothing below ~0.5 rad/s) is not compensated
+    # here: the controller's motion model has the measured response and needs
+    # angular.z sent as asked (README, "Driving a Lynx M20").
+
+    # cmd_vel is re-sent at 20 Hz (the manual's rate) while younger than this,
+    # then the robot is sent zero three times. The backend's teleop publishes at
+    # ~10 Hz and the controller at 20 Hz, so 0.3 s rides out two lost messages.
+    cmd_timeout: 0.3
+
+    # The vendor's stack publishes with NO namespace (DDS domain 0, from the
+    # robot's other computers), so its topics are named absolutely: a relative
+    # name would resolve under /<robot_id> and read NO DATA forever.
+    # /BATTERY_DATA and /IMU are the only names this node uses outside
+    # /<robot_id>, and only because the publisher is not ours.
+
+    # The vendor's battery (drdds/msg/BatteryData, one entry per pack, 1 Hz),
+    # re-published as battery_state with the packs combined into one battery.
+    battery_topic: "/BATTERY_DATA"
+
+    # The lidar row reads Point-LIO's body_cloud (relative: it is ours), not
+    # the vendor's /LIDAR/POINTS_UDP: every subscriber of that ~2.8 MB cloud
+    # costs the vendor's relay one more copy each 0.1 s, which robot01 showed as
+    # latency in Point-LIO's pose (README, "Sensor status on stdout"). So the
+    # row also goes STALE when Point-LIO stops; a lidar that stops alone is
+    # WARNed by Point-LIO itself (lidar_source_timeout).
+    monitor_lidar_topic: "pointlio/body_cloud"
+    monitor_lidar_type: "pointcloud2"
+    monitor_imu_topic: "/IMU"

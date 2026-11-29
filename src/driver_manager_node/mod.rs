@@ -1,41 +1,53 @@
-mod command;
+mod battery;
+mod concurrency;
+mod driver;
+mod g23;
 mod health;
+mod m20;
 mod monitor;
 mod parameters;
-mod protocol;
-mod publishers;
+mod safety;
 mod service;
-mod session;
 mod subscriber;
-mod telemetry;
+mod udp;
 
+use std::any::Any;
 use std::error::Error;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rclrs::*;
 
-use command::{CommandLink, SafetyLock};
+use concurrency::BackgroundThread;
+use driver::RobotDriver;
 use health::SensorHealth;
-use monitor::{MonitorWorker, SensorSubscriptions};
-use parameters::{MonitorConfig, UdpConfig, VelocityScale};
-use publishers::Publishers;
+use monitor::SensorSubscriptions;
+use parameters::{MonitorParameters, Protocol, RobotProtocol};
+use safety::SafetyLock;
 use service::{ServiceContext, Services};
-use session::UdpSession;
 use subscriber::{CmdVelContext, Subscribers};
-use telemetry::TelemetryWorker;
+
+/// How often a warning that repeats with every failed send, receive or publish is logged
+const LOG_THROTTLE: Duration = Duration::from_secs(1);
 
 /// The boundary between ROS 2 and the gait controller: nothing below this node is ROS.
 ///
-/// Both UDP sockets are opened during construction; if either fails an error is returned, so
-/// the node never comes up half-connected.
+/// The `robot_protocol` parameter picks the robot, and with it the `RobotDriver` behind cmd_vel
+/// and the services: the G23 gait controller (`g23`: two UDP sockets, telemetry in, ASCII
+/// commands out) or a DEEP Robotics Lynx M20 (`m20`: one `M20Link`). Every socket is opened
+/// during construction; if any fails an error is returned, so the node never comes up
+/// half-connected.
 ///
-/// Threading (mirrors the callback groups of the C++ version):
+/// Threading. An rclrs Worker is what an rclcpp MutuallyExclusive callback group is, with a
+/// thread of its own: its callbacks run one at a time, and two workers run concurrently.
 ///
 /// | Work              | Runs on                                                       |
 /// |-------------------|---------------------------------------------------------------|
 /// | cmd_vel           | Its own rclrs Worker (its own thread)                         |
 /// | The four services | One shared Worker: serialized, but concurrent with cmd_vel    |
-/// | Telemetry receive | Its own std::thread, entirely outside the executor            |
+/// | Telemetry receive | Its own std::thread, entirely outside the executor (G23 only) |
+/// | M20 send / recv   | Two std::threads in `M20Link` (M20 only)                      |
+/// | M20 battery       | Its own Worker: /BATTERY_DATA -> battery_state (M20 only)     |
 /// | Lidar / camera    | One Worker, only counting messages for the monitor            |
 /// | Status table      | Its own std::thread (`monitor`), reading `SensorHealth`       |
 ///
@@ -43,93 +55,79 @@ use telemetry::TelemetryWorker;
 /// command link (from cmd_vel and the services) and the sensor worker write it, and the monitor
 /// thread reads it to print the stdout status table.
 pub struct DriverManagerNode {
-    // Fields drop in declaration order. The monitor and telemetry threads go first so they are
-    // joined (and the telemetry socket and publishers closed) before the workers and node
-    // handle are torn down.
-    _monitor: MonitorWorker,
-    _telemetry: TelemetryWorker,
+    // Fields drop in declaration order. The monitor thread and the robot's own background work
+    // (the G23's telemetry thread, the M20's battery forwarder) go first, so they are stopped
+    // before the workers and the node handle are torn down.
+    _monitor: BackgroundThread,
+    /// Whatever the robot keeps alive besides its driver (`g23::Background` or
+    /// `m20::Background`), held only to be dropped here. The driver itself is in the cmd_vel and
+    /// services workers.
+    _robot_background: Box<dyn Any>,
     _sensor_subscriptions: SensorSubscriptions,
     _subscribers: Subscribers,
     _services: Services,
     // Parameters are undeclared when their handles drop, so they are kept for the node's life
-    _velocity_scale: Arc<VelocityScale>,
-    _udp_config: UdpConfig,
-    _monitor_config: MonitorConfig,
+    _robot_protocol: RobotProtocol,
+    _monitor_parameters: MonitorParameters,
     _node: Node,
 }
 
 impl DriverManagerNode {
     pub fn new(node: Node) -> Result<Self, Box<dyn Error>> {
-        let velocity_scale = Arc::new(VelocityScale::declare(&node)?);
-        let udp_config = UdpConfig::declare(&node)?;
-        let monitor_config = MonitorConfig::declare(&node)?;
+        // The protocol first: it decides which robot's parameters are declared at all
+        let robot_protocol = RobotProtocol::declare(&node)?;
+        let monitor_parameters = MonitorParameters::declare(&node)?;
         let health = Arc::new(SensorHealth::default());
 
-        let telemetry_session = UdpSession::listen(udp_config.telemetry_addr()?)
-            .map_err(|e| format!("failed to open UDP telemetry socket: {e}"))?;
-        let command_addr = udp_config.command_addr()?;
-        let command_session = UdpSession::connect(command_addr)
-            .map_err(|e| format!("failed to open UDP command socket: {e}"))?;
+        // The one place that knows which robot this is: everything after it talks to `driver`
+        let (driver, robot_background): (Arc<dyn RobotDriver>, Box<dyn Any>) =
+            match robot_protocol.protocol()? {
+                Protocol::G23 => {
+                    let (driver, background) = g23::open(&node, &health)?;
+                    (driver, Box::new(background))
+                }
+                Protocol::M20 => {
+                    let (driver, background) = m20::open(&node, &health)?;
+                    (driver, Box::new(background))
+                }
+            };
 
-        log_info!(
-            node.logger(),
-            "[DriverManagerNode] Telemetry on {}, command to {}",
-            telemetry_session.local_addr,
-            command_addr,
-        );
-        log_info!(
-            node.logger(),
-            "[DriverManagerNode] Speed scales F: {:.2}, B: {:.2}, L: {:.2}, R: {:.2}, TL: {:.2}, TR: {:.2}",
-            velocity_scale.forward.get(),
-            velocity_scale.backward.get(),
-            velocity_scale.left.get(),
-            velocity_scale.right.get(),
-            velocity_scale.angular_left.get(),
-            velocity_scale.angular_right.get(),
-        );
-
-        let command = Arc::new(CommandLink::new(
-            command_session,
-            Arc::clone(&health),
-            node.logger().clone(),
-        ));
         let safety = Arc::new(SafetyLock::new(
-            publishers::create_safety_locked(&node)?,
+            safety::create_safety_locked(&node)?,
             node.logger().clone(),
         ));
 
         let subscribers = Subscribers::create(
             &node,
             CmdVelContext {
-                velocity_scale: Arc::clone(&velocity_scale),
-                command: Arc::clone(&command),
+                driver: Arc::clone(&driver),
                 safety: Arc::clone(&safety),
             },
         )?;
         let services = Services::create(
             &node,
             ServiceContext {
-                velocity_scale: Arc::clone(&velocity_scale),
-                command: Arc::clone(&command),
+                driver,
                 safety: Arc::clone(&safety),
                 logger: node.logger().clone(),
             },
         )?;
 
-        let telemetry = TelemetryWorker::spawn(
-            telemetry_session,
-            Publishers::create(&node)?,
-            Arc::clone(&health),
-            node.get_clock(),
-            node.logger().clone(),
-        )?;
-
-        let sensor_subscriptions = SensorSubscriptions::create(&node, Arc::clone(&health))?;
-        let monitor = MonitorWorker::spawn(
+        let lidar_topics = monitor_parameters.lidar_topics()?;
+        log_info!(
+            node.logger(),
+            "[DriverManagerNode] Monitor: lidar {} ({:?}), imu {}",
+            lidar_topics.cloud,
+            lidar_topics.cloud_type,
+            lidar_topics.imu,
+        );
+        let sensor_subscriptions =
+            SensorSubscriptions::create(&node, Arc::clone(&health), &lidar_topics)?;
+        let monitor = monitor::spawn(
             health,
             safety,
-            monitor_config.thresholds(),
-            monitor_config.report_period(),
+            monitor_parameters.thresholds(),
+            monitor_parameters.report_period(),
             node.logger().clone(),
         )?;
 
@@ -140,13 +138,12 @@ impl DriverManagerNode {
 
         Ok(Self {
             _monitor: monitor,
-            _telemetry: telemetry,
+            _robot_background: robot_background,
             _sensor_subscriptions: sensor_subscriptions,
             _subscribers: subscribers,
             _services: services,
-            _velocity_scale: velocity_scale,
-            _udp_config: udp_config,
-            _monitor_config: monitor_config,
+            _robot_protocol: robot_protocol,
+            _monitor_parameters: monitor_parameters,
             _node: node,
         })
     }

@@ -1,0 +1,64 @@
+//! DEEP Robotics' Lynx M20: its header + JSON protocol over one UDP socket, and its battery from
+//! the vendor's `/BATTERY_DATA` topic.
+
+pub mod battery;
+pub mod battery_forwarder;
+pub mod link;
+pub mod parameters;
+pub mod protocol;
+
+use std::error::Error;
+use std::sync::Arc;
+
+use rclrs::*;
+
+use super::health::SensorHealth;
+use battery_forwarder::M20BatteryForwarder;
+use link::M20Link;
+use parameters::M20Parameters;
+
+/// What an M20 keeps alive besides its link: the battery forwarder (its only publisher, the
+/// link itself publishes nothing) and its parameters, which are undeclared when dropped.
+pub struct Background {
+    _battery: M20BatteryForwarder,
+    _parameters: M20Parameters,
+}
+
+/// Declares the M20's parameters, opens the link (the driver) and starts the battery forwarder.
+/// Any failure is returned with nothing left running.
+pub fn open(
+    node: &Node,
+    health: &Arc<SensorHealth>,
+) -> Result<(Arc<M20Link>, Background), Box<dyn Error>> {
+    let parameters = M20Parameters::declare(node)?;
+    let config = parameters.config()?;
+    let link = M20Link::open(config, Arc::clone(health), node.logger().clone())
+        .map_err(|e| format!("failed to open the M20 link: {e}"))?;
+    log_info!(
+        node.logger(),
+        "[DriverManagerNode] M20: protocol to {} from {}; full scale vx {:.2} m/s, \
+         vy {:.2} m/s, wz {:.2} rad/s; cmd_vel timeout {:.2} s",
+        config.target,
+        link.local_addr()
+            .map_or_else(|e| e.to_string(), |a| a.to_string()),
+        config.max_vx,
+        config.max_vy,
+        config.max_wz,
+        config.cmd_timeout.as_secs_f64(),
+    );
+
+    let topic = parameters.battery_topic.get();
+    log_info!(
+        node.logger(),
+        "[DriverManagerNode] M20: battery_state from {topic}"
+    );
+    let battery = M20BatteryForwarder::create(node, &topic)?;
+
+    Ok((
+        Arc::new(link),
+        Background {
+            _battery: battery,
+            _parameters: parameters,
+        },
+    ))
+}
