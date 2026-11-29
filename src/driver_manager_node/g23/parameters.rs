@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use super::super::driver::VelocityGains;
-use super::super::parameters::socket_addr;
+use super::super::parameters::{read_only_port, read_only_text, socket_addr};
 
 /// Per-direction cmd_vel -> actual velocity correction gains.
 ///
@@ -32,8 +32,7 @@ impl VelocityScale {
                 // would reverse the direction, so they are rejected.
                 .range(ParameterRange {
                     lower: Some(0.0),
-                    upper: None,
-                    step: None,
+                    ..Default::default()
                 })
                 .description("cmd_vel -> AXES velocity correction gain, >= 0.0")
                 .mandatory()
@@ -90,41 +89,27 @@ pub struct G23Parameters {
 
 impl G23Parameters {
     pub fn declare(node: &Node) -> Result<Self, DeclarationError> {
-        let ip = |name: &str, default: &str, description: &str| {
-            node.declare_parameter(name)
-                .default(Arc::from(default))
-                .description(description)
-                .read_only()
-        };
-        let port = |name: &str, default: i64, description: &str| {
-            node.declare_parameter(name)
-                .default(default)
-                .range(ParameterRange {
-                    lower: Some(0),
-                    upper: Some(i64::from(u16::MAX)),
-                    step: None,
-                })
-                .description(description)
-                .read_only()
-        };
-
         Ok(Self {
-            telemetry_recv_ip: ip(
+            telemetry_recv_ip: read_only_text(
+                node,
                 "telemetry_recv_ip",
                 "0.0.0.0",
                 "local interface address to receive telemetry on",
             )?,
-            telemetry_recv_port: port(
+            telemetry_recv_port: read_only_port(
+                node,
                 "telemetry_recv_port",
                 50012,
                 "local port to receive telemetry on",
             )?,
-            command_target_ip: ip(
+            command_target_ip: read_only_text(
+                node,
                 "command_target_ip",
                 "192.168.1.120",
                 "controller address to send command to",
             )?,
-            command_target_port: port(
+            command_target_port: read_only_port(
+                node,
                 "command_target_port",
                 50051,
                 "controller port to send command to",

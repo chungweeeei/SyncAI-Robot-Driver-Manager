@@ -86,12 +86,10 @@ pub fn gait_param_for_policy(mode: u8) -> Option<i32> {
 /// as Stair, the only two it names.
 pub fn gait_name(gait: i64) -> &'static str {
     match gait {
-        1 => "basic",
-        14 => "stair",
-        // What robot01 reports (2026-11-27): the GaitParam sent, 0x1001 / 0x1003, not the
-        // keyboard script's 1 / 14 -- the log read "unknown" after every switch.
-        0x1001 => "basic",
-        0x1003 => "stair",
+        // robot01 reports the GaitParam it was sent, 0x1001 / 0x1003, not the keyboard script's
+        // 1 / 14: both are read, or the log says "unknown" after every switch
+        1 | 0x1001 => "basic",
+        14 | 0x1003 => "stair",
         _ => "unknown",
     }
 }

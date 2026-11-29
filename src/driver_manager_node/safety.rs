@@ -1,8 +1,10 @@
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
 
 use rclrs::*;
 use ros_env::std_msgs::msg::Bool;
+
+use super::concurrency::lock;
 
 /// While engaged, `set_motion_key` only lets ESTOP through and cmd_vel is dropped without
 /// sending anything; only the `set_safety_lock` service (with `false`) releases it.
@@ -70,7 +72,7 @@ impl SafetyLock {
     /// engage and a release race, the latched message still ends up matching `engaged`.
     fn publish_state(&self) {
         let Some(state) = &self.state else { return };
-        let _order = state.order.lock().unwrap_or_else(PoisonError::into_inner);
+        let _order = lock(&state.order);
         let msg = Bool {
             data: self.is_engaged(),
         };

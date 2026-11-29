@@ -7,16 +7,17 @@ pub mod protocol;
 pub mod telemetry;
 
 use std::error::Error;
+use std::net::UdpSocket;
 use std::sync::Arc;
 
 use rclrs::*;
 
+use super::concurrency::BackgroundThread;
 use super::driver::{RobotDriver, VelocityGains};
 use super::health::SensorHealth;
-use super::session::UdpSession;
 use command::CommandLink;
 use parameters::{G23Parameters, VelocityScale};
-use telemetry::{Publishers, TelemetryWorker};
+use telemetry::Publishers;
 
 /// The G23 behind the ROS interface: every call is one ASCII command on the command socket.
 ///
@@ -33,7 +34,7 @@ pub struct G23Driver {
 /// What a G23 keeps alive besides its driver: the telemetry thread (which owns the telemetry
 /// socket and the publishers) and the endpoint parameters, which are undeclared when dropped.
 pub struct Background {
-    _telemetry: TelemetryWorker,
+    _telemetry: BackgroundThread,
     _parameters: G23Parameters,
 }
 
@@ -46,15 +47,17 @@ pub fn open(
     let scale = VelocityScale::declare(node)?;
     let parameters = G23Parameters::declare(node)?;
 
-    let telemetry_session = UdpSession::listen(parameters.telemetry_addr()?)
+    let telemetry_addr = parameters.telemetry_addr()?;
+    let telemetry_socket = UdpSocket::bind(telemetry_addr)
         .map_err(|e| format!("failed to open UDP telemetry socket: {e}"))?;
     let command_addr = parameters.command_addr()?;
-    let command_session = UdpSession::connect(command_addr)
+    let command = CommandLink::connect(command_addr, Arc::clone(health), node.logger().clone())
         .map_err(|e| format!("failed to open UDP command socket: {e}"))?;
     log_info!(
         node.logger(),
         "[DriverManagerNode] G23: telemetry on {}, command to {}",
-        telemetry_session.local_addr,
+        // The address actually bound: a configured port 0 is an ephemeral one
+        telemetry_socket.local_addr().unwrap_or(telemetry_addr),
         command_addr,
     );
     let gains = scale.gains();
@@ -70,12 +73,12 @@ pub fn open(
     );
 
     let driver = Arc::new(G23Driver {
-        command: CommandLink::new(command_session, Arc::clone(health), node.logger().clone()),
+        command,
         scale,
         logger: node.logger().clone(),
     });
-    let telemetry = TelemetryWorker::spawn(
-        telemetry_session,
+    let telemetry = telemetry::spawn(
+        telemetry_socket,
         Publishers::create(node)?,
         Arc::clone(health),
         node.get_clock(),

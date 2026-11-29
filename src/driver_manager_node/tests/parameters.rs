@@ -2,11 +2,8 @@ use super::*;
 
 #[test]
 fn lidar_msg_type_parses_both_names_and_rejects_others() {
-    assert_eq!(LidarMsgType::parse("livox"), Ok(LidarMsgType::Livox));
-    assert_eq!(
-        LidarMsgType::parse("pointcloud2"),
-        Ok(LidarMsgType::PointCloud2)
-    );
-    assert!(LidarMsgType::parse("PointCloud2").is_err());
-    assert!(LidarMsgType::parse("").is_err());
+    assert_eq!("livox".parse(), Ok(LidarMsgType::Livox));
+    assert_eq!("pointcloud2".parse(), Ok(LidarMsgType::PointCloud2));
+    assert!("PointCloud2".parse::<LidarMsgType>().is_err());
+    assert!("".parse::<LidarMsgType>().is_err());
 }

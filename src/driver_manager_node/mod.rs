@@ -1,4 +1,5 @@
 mod battery;
+mod concurrency;
 mod driver;
 mod g23;
 mod health;
@@ -7,22 +8,27 @@ mod monitor;
 mod parameters;
 mod safety;
 mod service;
-mod session;
 mod subscriber;
+mod udp;
 
 use std::any::Any;
 use std::error::Error;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rclrs::*;
 
+use concurrency::BackgroundThread;
 use driver::RobotDriver;
 use health::SensorHealth;
-use monitor::{LidarTopics, MonitorWorker, SensorSubscriptions};
-use parameters::{MonitorConfig, Protocol, RobotProtocol};
+use monitor::SensorSubscriptions;
+use parameters::{MonitorParameters, Protocol, RobotProtocol};
 use safety::SafetyLock;
 use service::{ServiceContext, Services};
 use subscriber::{CmdVelContext, Subscribers};
+
+/// How often a warning that repeats with every failed send, receive or publish is logged
+const LOG_THROTTLE: Duration = Duration::from_secs(1);
 
 /// The boundary between ROS 2 and the gait controller: nothing below this node is ROS.
 ///
@@ -51,7 +57,7 @@ pub struct DriverManagerNode {
     // Fields drop in declaration order. The monitor thread and the robot's own background work
     // (the G23's telemetry thread, the M20's battery forwarder) go first, so they are stopped
     // before the workers and the node handle are torn down.
-    _monitor: MonitorWorker,
+    _monitor: BackgroundThread,
     /// Whatever the robot keeps alive besides its driver (`g23::Background` or
     /// `m20::Background`), held only to be dropped here. The driver itself is in the cmd_vel and
     /// services workers.
@@ -61,7 +67,7 @@ pub struct DriverManagerNode {
     _services: Services,
     // Parameters are undeclared when their handles drop, so they are kept for the node's life
     _robot_protocol: RobotProtocol,
-    _monitor_config: MonitorConfig,
+    _monitor_parameters: MonitorParameters,
     _node: Node,
 }
 
@@ -69,7 +75,7 @@ impl DriverManagerNode {
     pub fn new(node: Node) -> Result<Self, Box<dyn Error>> {
         // The protocol first: it decides which robot's parameters are declared at all
         let robot_protocol = RobotProtocol::declare(&node)?;
-        let monitor_config = MonitorConfig::declare(&node)?;
+        let monitor_parameters = MonitorParameters::declare(&node)?;
         let health = Arc::new(SensorHealth::default());
 
         // The one place that knows which robot this is: everything after it talks to `driver`
@@ -106,13 +112,7 @@ impl DriverManagerNode {
             },
         )?;
 
-        let lidar_cloud_topic = monitor_config.lidar_topic.get();
-        let lidar_imu_topic = monitor_config.imu_topic.get();
-        let lidar_topics = LidarTopics {
-            cloud: &lidar_cloud_topic,
-            cloud_type: monitor_config.lidar_type()?,
-            imu: &lidar_imu_topic,
-        };
+        let lidar_topics = monitor_parameters.lidar_topics()?;
         log_info!(
             node.logger(),
             "[DriverManagerNode] Monitor: lidar {} ({:?}), imu {}",
@@ -122,11 +122,11 @@ impl DriverManagerNode {
         );
         let sensor_subscriptions =
             SensorSubscriptions::create(&node, Arc::clone(&health), &lidar_topics)?;
-        let monitor = MonitorWorker::spawn(
+        let monitor = monitor::spawn(
             health,
             safety,
-            monitor_config.thresholds(),
-            monitor_config.report_period(),
+            monitor_parameters.thresholds(),
+            monitor_parameters.report_period(),
             node.logger().clone(),
         )?;
 
@@ -142,7 +142,7 @@ impl DriverManagerNode {
             _subscribers: subscribers,
             _services: services,
             _robot_protocol: robot_protocol,
-            _monitor_config: monitor_config,
+            _monitor_parameters: monitor_parameters,
             _node: node,
         })
     }

@@ -1,25 +1,21 @@
-use std::cell::Cell;
 use std::io;
 use std::net::UdpSocket;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rclrs::*;
-use ros_env::builtin_interfaces::msg::Time as TimeMsg;
 use ros_env::sensor_msgs::msg::BatteryState;
 use ros_env::std_msgs::msg::Int32MultiArray;
 use ros_env::syncai_common::msg::{IMUState, MotorState, MotorStates};
 
+use super::super::LOG_THROTTLE;
 use super::super::battery::{self, Battery};
+use super::super::concurrency::BackgroundThread;
 use super::super::health::SensorHealth;
-use super::super::session::UdpSession;
+use super::super::udp;
 use super::protocol::{self, JOINT_NAMES, NUM_DOF, Sections, Telemetry};
 
-// Sleeps in the kernel's recv while idle, but wakes every 100 ms to check `running`
-const RECV_TIMEOUT: Duration = Duration::from_millis(100);
-const LOG_THROTTLE: Duration = Duration::from_secs(1);
 // motor_states arrives at the controller's telemetry rate, ~200 Hz, and every subscriber pays
 // for each message: syncai_robot_state folds it into a 1 Hz RobotState and the backend into a
 // joint pose for the console's 3D model, so both deserialised ~200 messages a second to keep
@@ -56,50 +52,24 @@ impl Publishers {
     }
 }
 
-/// Handle to the telemetry receive thread. The thread owns the telemetry socket and the
-/// publishers; dropping the handle stops the thread and joins it, which also closes the socket.
-pub struct TelemetryWorker {
-    running: Arc<AtomicBool>,
-    handle: Option<JoinHandle<()>>,
-}
-
-impl TelemetryWorker {
-    pub fn spawn(
-        session: UdpSession,
-        publishers: Publishers,
-        health: Arc<SensorHealth>,
-        clock: Clock,
-        logger: Logger,
-    ) -> io::Result<Self> {
-        session.socket.set_read_timeout(Some(RECV_TIMEOUT))?;
-
-        let running = Arc::new(AtomicBool::new(true));
-        let handle = thread::Builder::new().name("telemetry".into()).spawn({
-            let running = Arc::clone(&running);
-            let telemetry = TelemetryLoop {
-                publishers,
-                health,
-                clock,
-                logger,
-                low_rate_due: Cell::new(None),
-            };
-            move || telemetry.run(&session.socket, &running)
-        })?;
-
-        Ok(Self {
-            running,
-            handle: Some(handle),
-        })
-    }
-}
-
-impl Drop for TelemetryWorker {
-    fn drop(&mut self) {
-        self.running.store(false, Ordering::Relaxed);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
+/// Starts the telemetry receive thread, which owns the telemetry socket and the publishers:
+/// dropping the handle stops and joins it, which also closes the socket.
+pub fn spawn(
+    socket: UdpSocket,
+    publishers: Publishers,
+    health: Arc<SensorHealth>,
+    clock: Clock,
+    logger: Logger,
+) -> io::Result<BackgroundThread> {
+    socket.set_read_timeout(Some(udp::RECV_TIMEOUT))?;
+    let mut telemetry = TelemetryLoop {
+        publishers,
+        health,
+        clock,
+        logger,
+        low_rate_due: None,
+    };
+    BackgroundThread::spawn("telemetry", move |running| telemetry.run(&socket, running))
 }
 
 struct TelemetryLoop {
@@ -107,13 +77,12 @@ struct TelemetryLoop {
     health: Arc<SensorHealth>,
     clock: Clock,
     logger: Logger,
-    // When the next motor_states_low_rate message is due (None: send the next one). A Cell
-    // because the loop runs on &self; only the telemetry thread ever touches it.
-    low_rate_due: Cell<Option<Instant>>,
+    // When the next motor_states_low_rate message is due (None: send the next one)
+    low_rate_due: Option<Instant>,
 }
 
 impl TelemetryLoop {
-    fn run(&self, socket: &UdpSocket, running: &AtomicBool) {
+    fn run(&mut self, socket: &UdpSocket, running: &AtomicBool) {
         // A UDP datagram is at most 65507 bytes
         let mut buf = vec![0u8; 65_507];
 
@@ -121,16 +90,7 @@ impl TelemetryLoop {
             let (n, from) = match socket.recv_from(&mut buf) {
                 Ok(r) => r,
                 // Timed out: go back and check `running`
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock
-                            | io::ErrorKind::TimedOut
-                            | io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    continue;
-                }
+                Err(e) if udp::is_timeout(&e) => continue,
                 Err(e) => {
                     log_warn!(
                         self.logger.throttle(LOG_THROTTLE),
@@ -162,7 +122,7 @@ impl TelemetryLoop {
     }
 
     fn publish_battery(&self, battery: &Battery) {
-        let msg = battery::battery_state_msg(battery, self.stamp());
+        let msg = battery::battery_state_msg(battery, battery::stamp_now(&self.clock));
         self.publish(&self.publishers.battery_state, msg, "battery_state");
 
         log_debug!(
@@ -175,7 +135,7 @@ impl TelemetryLoop {
         );
     }
 
-    fn publish_sections(&self, s: &Sections) {
+    fn publish_sections(&mut self, s: &Sections) {
         // TODO: nothing acts on a JOINT_TEMP overheat (README, "Known limitations").
 
         if s.has_imu() {
@@ -244,21 +204,15 @@ impl TelemetryLoop {
     /// whole periods, not from the moment of sending, so jitter in the ~5 ms telemetry spacing
     /// does not stretch every period to the sample after it (below 20 Hz); after a gap longer
     /// than a period (no telemetry) it restarts from now rather than bursting to catch up.
-    fn low_rate_is_due(&self) -> bool {
+    fn low_rate_is_due(&mut self) -> bool {
         let now = Instant::now();
-        match self.low_rate_due.get() {
-            Some(due) if now < due => false,
-            Some(due) if now - due < MOTOR_STATES_LOW_RATE_PERIOD => {
-                self.low_rate_due
-                    .set(Some(due + MOTOR_STATES_LOW_RATE_PERIOD));
-                true
-            }
-            _ => {
-                self.low_rate_due
-                    .set(Some(now + MOTOR_STATES_LOW_RATE_PERIOD));
-                true
-            }
-        }
+        let next = match self.low_rate_due {
+            Some(due) if now < due => return false,
+            Some(due) if now - due < MOTOR_STATES_LOW_RATE_PERIOD => due,
+            _ => now,
+        };
+        self.low_rate_due = Some(next + MOTOR_STATES_LOW_RATE_PERIOD);
+        true
     }
 
     fn publish<T: rosidl_runtime_rs::Message>(
@@ -279,9 +233,5 @@ impl TelemetryLoop {
     /// ArtifactState milliseconds; check the unit before doing arithmetic across messages)
     fn timestamp_ns(&self) -> u64 {
         u64::try_from(self.clock.now().nsec).unwrap_or(0)
-    }
-
-    fn stamp(&self) -> TimeMsg {
-        battery::stamp_now(&self.clock)
     }
 }

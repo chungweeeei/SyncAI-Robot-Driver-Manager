@@ -1,4 +1,4 @@
-use std::net::UdpSocket;
+use std::time::Duration;
 
 use super::super::super::driver::ESTOP_KEY;
 use super::*;
@@ -9,9 +9,9 @@ fn loopback_link() -> (CommandLink, UdpSocket) {
     listener
         .set_read_timeout(Some(Duration::from_secs(1)))
         .unwrap();
-    let session = UdpSession::connect(listener.local_addr().unwrap()).unwrap();
+    let target = listener.local_addr().unwrap();
     (
-        CommandLink::new(session, Arc::default(), Logger::default()),
+        CommandLink::connect(target, Arc::default(), Logger::default()).unwrap(),
         listener,
     )
 }

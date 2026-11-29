@@ -162,9 +162,10 @@ impl Sections {
     }
 }
 
-// Each datagram is consumed right after parsing and never stored, so the size difference does
-// not matter and is not worth a heap allocation per packet
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "consumed right after parsing and never stored: not worth an allocation per packet"
+)]
 #[derive(Debug, PartialEq)]
 pub enum Telemetry {
     Battery(Battery),

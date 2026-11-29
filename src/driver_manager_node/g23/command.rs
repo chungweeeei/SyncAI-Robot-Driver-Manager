@@ -1,13 +1,13 @@
+use std::io;
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
-use std::time::Duration;
 
 use rclrs::*;
 
+use super::super::LOG_THROTTLE;
 use super::super::health::SensorHealth;
-use super::super::session::UdpSession;
+use super::super::udp;
 use super::protocol;
-
-const LOG_THROTTLE: Duration = Duration::from_secs(1);
 
 /// Sends ASCII commands to the gait controller.
 ///
@@ -16,18 +16,24 @@ const LOG_THROTTLE: Duration = Duration::from_secs(1);
 /// and nothing notices. Every send, and every local failure, is counted in `health` for the
 /// monitor's command row.
 pub struct CommandLink {
-    session: UdpSession,
+    socket: UdpSocket,
+    target: SocketAddr,
     health: Arc<SensorHealth>,
     logger: Logger,
 }
 
 impl CommandLink {
-    pub fn new(session: UdpSession, health: Arc<SensorHealth>, logger: Logger) -> Self {
-        Self {
-            session,
+    pub fn connect(
+        target: SocketAddr,
+        health: Arc<SensorHealth>,
+        logger: Logger,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            socket: udp::connect(target)?,
+            target,
             health,
             logger,
-        }
+        })
     }
 
     /// A velocity already scaled for the gait (`protocol::scale_velocity`)
@@ -52,14 +58,14 @@ impl CommandLink {
     }
 
     fn send(&self, command: &str) {
-        let result = self.session.socket.send(command.as_bytes());
+        let result = self.socket.send(command.as_bytes());
         self.health.record_command(result.is_ok());
         if let Err(e) = result {
             log_warn!(
                 self.logger.throttle(LOG_THROTTLE),
-                "[Command] send {:?} to {:?} failed: {e}",
+                "[Command] send {:?} to {} failed: {e}",
                 command.trim_end(),
-                self.session.peer_addr,
+                self.target,
             );
         }
     }

@@ -1,25 +1,25 @@
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread::{self, JoinHandle};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rclrs::*;
 
+use super::super::LOG_THROTTLE;
+use super::super::concurrency::{BackgroundThread, lock};
 use super::super::driver::RobotDriver;
 use super::super::health::SensorHealth;
+use super::super::udp::{self, RECV_TIMEOUT};
 use super::protocol as m20;
 
-const LOG_THROTTLE: Duration = Duration::from_secs(1);
 // The manual recommends 20 Hz for axis commands (1.2.5)
 const SEND_PERIOD: Duration = Duration::from_millis(50);
 // The manual asks for >= 1 Hz; 2 Hz survives one lost datagram. The robot reports its status
 // to whichever address:port keeps sending these, so the heartbeat is also what makes the
 // receive side work.
 const HEARTBEAT_PERIOD: Duration = Duration::from_millis(500);
-// Wakes the receive thread every 100 ms to check `running`
-const RECV_TIMEOUT: Duration = Duration::from_millis(100);
 // UDP is lossy and a lost stop leaves the robot walking, so every stop goes out this many times
 // (the backend's teleop repeats its stops the same way)
 const STOP_REPEATS: u8 = 3;
@@ -52,7 +52,9 @@ pub struct M20Config {
 /// G23's motion keys, there is no acknowledgement and no retry.
 pub struct M20Link {
     shared: Arc<Shared>,
-    threads: Vec<JoinHandle<()>>,
+    // Each stops and joins when the link drops
+    _send: BackgroundThread,
+    _recv: BackgroundThread,
 }
 
 struct Shared {
@@ -60,7 +62,6 @@ struct Shared {
     config: M20Config,
     next_id: AtomicU16,
     axis: Mutex<AxisState>,
-    running: AtomicBool,
     health: Arc<SensorHealth>,
     logger: Logger,
 }
@@ -85,8 +86,7 @@ struct Velocity {
 
 impl M20Link {
     pub fn open(config: M20Config, health: Arc<SensorHealth>, logger: Logger) -> io::Result<Self> {
-        let socket = UdpSocket::bind("0.0.0.0:0")?;
-        socket.connect(config.target)?;
+        let socket = udp::connect(config.target)?;
         socket.set_read_timeout(Some(RECV_TIMEOUT))?;
         let recv_socket = socket.try_clone()?;
 
@@ -95,27 +95,24 @@ impl M20Link {
             config,
             next_id: AtomicU16::new(0),
             axis: Mutex::new(AxisState::default()),
-            running: AtomicBool::new(true),
             health,
             logger,
         });
 
-        let mut link = Self {
-            shared: Arc::clone(&shared),
-            threads: Vec::with_capacity(2),
-        };
-        // Pushed one at a time so a failed second spawn still stops and joins the first (Drop)
-        link.threads
-            .push(thread::Builder::new().name("m20_send".into()).spawn({
-                let shared = Arc::clone(&shared);
-                move || shared.send_loop()
-            })?);
-        link.threads
-            .push(thread::Builder::new().name("m20_recv".into()).spawn({
-                let shared = Arc::clone(&shared);
-                move || shared.recv_loop(&recv_socket)
-            })?);
-        Ok(link)
+        // A failed second spawn drops the first handle, which stops and joins its thread
+        let send = BackgroundThread::spawn("m20_send", {
+            let shared = Arc::clone(&shared);
+            move |running| shared.send_loop(running)
+        })?;
+        let recv = BackgroundThread::spawn("m20_recv", {
+            let shared = Arc::clone(&shared);
+            move |running| shared.recv_loop(&recv_socket, running)
+        })?;
+        Ok(Self {
+            shared,
+            _send: send,
+            _recv: recv,
+        })
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -192,18 +189,9 @@ impl RobotDriver for M20Link {
     }
 }
 
-impl Drop for M20Link {
-    fn drop(&mut self) {
-        self.shared.running.store(false, Ordering::Relaxed);
-        for handle in self.threads.drain(..) {
-            let _ = handle.join();
-        }
-    }
-}
-
 impl Shared {
     fn axis(&self) -> MutexGuard<'_, AxisState> {
-        self.axis.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.axis)
     }
 
     fn send(&self, kind: (u32, u32), items: &str) {
@@ -228,11 +216,11 @@ impl Shared {
         }
     }
 
-    fn send_loop(&self) {
+    fn send_loop(&self, running: &AtomicBool) {
         let mut next_heartbeat = Instant::now();
         let mut regular_mode_sent = false;
 
-        while self.running.load(Ordering::Relaxed) {
+        while running.load(Ordering::Relaxed) {
             let now = Instant::now();
 
             if now >= next_heartbeat {
@@ -273,22 +261,15 @@ impl Shared {
         }
     }
 
-    fn recv_loop(&self, socket: &UdpSocket) {
+    fn recv_loop(&self, socket: &UdpSocket, running: &AtomicBool) {
         let mut buf = [0u8; 65_535];
         let mut last_state: Option<i64> = None;
         let mut last_gait: Option<i64> = None;
 
-        while self.running.load(Ordering::Relaxed) {
+        while running.load(Ordering::Relaxed) {
             let n = match socket.recv(&mut buf) {
                 Ok(n) => n,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    continue;
-                }
+                Err(e) if udp::is_timeout(&e) => continue,
                 Err(e) => {
                     // ECONNREFUSED on a connected UDP socket: nothing listens at the target yet
                     log_warn!(

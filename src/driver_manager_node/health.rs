@@ -1,8 +1,10 @@
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+use super::concurrency::lock;
 
 /// Rates are message counts over this trailing window. Two seconds keeps a 10 Hz lidar at a
 /// stable reading (20 samples) while a stream that stops still drops to 0 Hz within one report.
@@ -318,12 +320,6 @@ pub fn render_table(uptime: Duration, rows: &[Row]) -> String {
 
 pub fn format_age(age: Option<Duration>) -> String {
     age.map_or_else(|| "-".to_owned(), |a| format!("{:.2} s", a.as_secs_f64()))
-}
-
-/// A poisoned lock only means another thread panicked mid-update of plain counters; the data is
-/// still usable for a status display.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

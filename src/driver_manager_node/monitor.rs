@@ -1,13 +1,15 @@
+use std::any::Any;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use rclrs::*;
 use ros_env::livox_ros_driver2::msg::CustomMsg;
 use ros_env::sensor_msgs::msg::{CompressedImage, Imu, PointCloud2};
 
+use super::concurrency::BackgroundThread;
 use super::health::{self, SensorHealth, Status, Thresholds};
 use super::parameters::LidarMsgType;
 use super::safety::SafetyLock;
@@ -18,16 +20,10 @@ const EVALUATE_PERIOD: Duration = Duration::from_millis(500);
 const SLEEP_STEP: Duration = Duration::from_millis(100);
 
 /// Where the monitor's lidar comes from (`monitor_lidar_*` / `monitor_imu_topic`)
-pub struct LidarTopics<'a> {
-    pub cloud: &'a str,
+pub struct LidarTopics {
+    pub cloud: Arc<str>,
     pub cloud_type: LidarMsgType,
-    pub imu: &'a str,
-}
-
-/// The lidar cloud subscription, of whichever type the robot's lidar publishes
-enum LidarCloudSubscription {
-    Livox(WorkerSubscription<CustomMsg, Arc<SensorHealth>>),
-    PointCloud2(WorkerSubscription<PointCloud2, Arc<SensorHealth>>),
+    pub imu: Arc<str>,
 }
 
 /// The lidar and camera topics, subscribed only to count them: nothing here uses their data.
@@ -39,7 +35,9 @@ enum LidarCloudSubscription {
 /// namespace, so its params file names them absolutely.
 pub struct SensorSubscriptions {
     _worker: Worker<Arc<SensorHealth>>,
-    _lidar_cloud: LidarCloudSubscription,
+    /// A subscription of whichever message type `monitor_lidar_type` names, held only to stay
+    /// subscribed
+    _lidar_cloud: Box<dyn Any>,
     _lidar_imu: WorkerSubscription<Imu, Arc<SensorHealth>>,
     _camera: WorkerSubscription<CompressedImage, Arc<SensorHealth>>,
 }
@@ -52,25 +50,23 @@ impl SensorSubscriptions {
     ) -> Result<Self, RclrsError> {
         let worker = node.create_worker(health);
 
-        let lidar_cloud = match lidar.cloud_type {
+        let lidar_cloud: Box<dyn Any> = match lidar.cloud_type {
             // CustomMsg is what the Livox driver publishes in the nav and mapping sessions
             // (xfer_format 1). The CALIBRATION session switches it to PointCloud2, but that
             // session does not run this node.
-            LidarMsgType::Livox => LidarCloudSubscription::Livox(worker.create_subscription(
+            LidarMsgType::Livox => Box::new(worker.create_subscription(
                 lidar.cloud.sensor_data_qos(),
                 |health: &mut Arc<SensorHealth>, msg: CustomMsg| {
                     health.record_lidar_cloud(msg.point_num);
                 },
             )?),
             // An unorganised cloud has height 1, so width x height is the point count either way
-            LidarMsgType::PointCloud2 => {
-                LidarCloudSubscription::PointCloud2(worker.create_subscription(
-                    lidar.cloud.sensor_data_qos(),
-                    |health: &mut Arc<SensorHealth>, msg: PointCloud2| {
-                        health.record_lidar_cloud(msg.width.saturating_mul(msg.height));
-                    },
-                )?)
-            }
+            LidarMsgType::PointCloud2 => Box::new(worker.create_subscription(
+                lidar.cloud.sensor_data_qos(),
+                |health: &mut Arc<SensorHealth>, msg: PointCloud2| {
+                    health.record_lidar_cloud(msg.width.saturating_mul(msg.height));
+                },
+            )?),
         };
 
         Ok(Self {
@@ -90,48 +86,23 @@ impl SensorSubscriptions {
     }
 }
 
-/// Handle to the thread that prints the status table and logs transitions; dropping it stops
-/// and joins the thread.
-pub struct MonitorWorker {
-    running: Arc<AtomicBool>,
-    handle: Option<JoinHandle<()>>,
-}
-
-impl MonitorWorker {
-    pub fn spawn(
-        health: Arc<SensorHealth>,
-        safety: Arc<SafetyLock>,
-        thresholds: Thresholds,
-        report_period: Duration,
-        logger: Logger,
-    ) -> io::Result<Self> {
-        let running = Arc::new(AtomicBool::new(true));
-        let handle = thread::Builder::new().name("monitor".into()).spawn({
-            let running = Arc::clone(&running);
-            let monitor = MonitorLoop {
-                health,
-                safety,
-                thresholds,
-                report_period,
-                logger,
-            };
-            move || monitor.run(&running)
-        })?;
-
-        Ok(Self {
-            running,
-            handle: Some(handle),
-        })
-    }
-}
-
-impl Drop for MonitorWorker {
-    fn drop(&mut self) {
-        self.running.store(false, Ordering::Relaxed);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
+/// Starts the thread that prints the status table and logs transitions; dropping the handle
+/// stops and joins it.
+pub fn spawn(
+    health: Arc<SensorHealth>,
+    safety: Arc<SafetyLock>,
+    thresholds: Thresholds,
+    report_period: Duration,
+    logger: Logger,
+) -> io::Result<BackgroundThread> {
+    let monitor = MonitorLoop {
+        health,
+        safety,
+        thresholds,
+        report_period,
+        logger,
+    };
+    BackgroundThread::spawn("monitor", move |running| monitor.run(running))
 }
 
 struct MonitorLoop {

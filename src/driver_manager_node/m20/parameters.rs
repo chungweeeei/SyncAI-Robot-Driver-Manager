@@ -3,7 +3,7 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::super::parameters::socket_addr;
+use super::super::parameters::{read_only_at_least, read_only_port, read_only_text, socket_addr};
 use super::link::M20Config;
 
 /// The Lynx M20's endpoint and how cmd_vel maps onto its axis command. Declared only when
@@ -25,33 +25,23 @@ pub struct M20Parameters {
 
 impl M20Parameters {
     pub fn declare(node: &Node) -> Result<Self, DeclarationError> {
+        // Not zero: a full scale of 0 has no ratio, and a zero timeout would stop every command
         let positive = |name: &str, default: f64, description: &str| {
-            node.declare_parameter(name)
-                .default(default)
-                .range(ParameterRange {
-                    lower: Some(0.05),
-                    upper: None,
-                    step: None,
-                })
-                .description(description)
-                .read_only()
+            read_only_at_least(node, name, default, 0.05, description)
         };
         Ok(Self {
-            motion_host_ip: node
-                .declare_parameter("motion_host_ip")
-                .default(Arc::from("10.21.31.103"))
-                .description("Lynx M20 motion host address (its UDP protocol server)")
-                .read_only()?,
-            motion_host_port: node
-                .declare_parameter("motion_host_port")
-                .default(30000)
-                .range(ParameterRange {
-                    lower: Some(0),
-                    upper: Some(i64::from(u16::MAX)),
-                    step: None,
-                })
-                .description("Lynx M20 UDP protocol port")
-                .read_only()?,
+            motion_host_ip: read_only_text(
+                node,
+                "motion_host_ip",
+                "10.21.31.103",
+                "Lynx M20 motion host address (its UDP protocol server)",
+            )?,
+            motion_host_port: read_only_port(
+                node,
+                "motion_host_port",
+                30000,
+                "Lynx M20 UDP protocol port",
+            )?,
             max_vx: positive(
                 "max_vx",
                 2.0,
@@ -74,14 +64,12 @@ impl M20Parameters {
             )?,
             // Absolute for the same reason as the monitor's M20 topics: the vendor's stack
             // publishes it with no namespace
-            battery_topic: node
-                .declare_parameter("battery_topic")
-                .default(Arc::from("/BATTERY_DATA"))
-                .description(
-                    "Lynx M20: the vendor's drdds/msg/BatteryData topic, re-published as \
-                     battery_state",
-                )
-                .read_only()?,
+            battery_topic: read_only_text(
+                node,
+                "battery_topic",
+                "/BATTERY_DATA",
+                "Lynx M20: the vendor's drdds/msg/BatteryData topic, re-published as battery_state",
+            )?,
         })
     }
 
