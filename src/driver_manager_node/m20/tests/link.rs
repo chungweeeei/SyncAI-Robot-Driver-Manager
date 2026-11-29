@@ -130,15 +130,18 @@ fn driver_answers_the_keys_and_modes_it_has_a_meaning_for_and_refuses_the_rest()
         link.set_policy_mode(2),
         Err("Policy mode 2 is not supported on the M20 (0 flat, 1 stairs)".to_owned())
     );
-    assert_eq!(
-        link.safety_lock_support(),
-        Err("Not supported on the M20 (robot_protocol m20)")
-    );
+    // The lock holds a gait switch back, and releasing it has no controller lock to reset
+    assert!(link.locks_policy_mode());
+    assert!(!link.reset_safety());
 
     let got = collect(&robot, Duration::from_millis(300));
     assert!(got.iter().any(|a| a.contains("\"MotionParam\":4")));
     assert!(got.iter().any(|a| a.contains("\"GaitParam\":4099")));
-    // The refused key and mode sent nothing
+    // The refused key and mode, and reset_safety, sent nothing
     assert_eq!(count(&got, m20::MOTION_STATE), 1, "got {got:?}");
     assert_eq!(count(&got, m20::GAIT), 1, "got {got:?}");
+    // ...and nothing of any other kind went out: the lie-down's zero, heartbeats, those two
+    let known = [m20::HEARTBEAT, m20::AXIS, m20::MOTION_STATE, m20::GAIT];
+    let accounted: usize = known.iter().map(|kind| count(&got, *kind)).sum();
+    assert_eq!(accounted, got.len(), "got {got:?}");
 }

@@ -183,9 +183,14 @@ impl RobotDriver for M20Link {
         Ok(format!("Gait switch sent (GaitParam {param:#06x})"))
     }
 
-    /// RESET_SAFETY is the G23 controller's, and nothing engages this node's lock on an M20
-    fn safety_lock_support(&self) -> Result<(), &'static str> {
-        Err("Not supported on the M20 (robot_protocol m20)")
+    /// A gait switch changes how the robot moves, so the lock holds it back like a motion key.
+    ///
+    /// `reset_safety` is left at its default: the M20's protocol has no counterpart of the G23's
+    /// RESET_SAFETY, so releasing the lock sends the M20 nothing. Engaging it sends nothing
+    /// either; a cmd_vel already being re-sent stops by itself `cmd_timeout` later, since the
+    /// lock drops every cmd_vel after it.
+    fn locks_policy_mode(&self) -> bool {
+        true
     }
 }
 

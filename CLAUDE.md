@@ -108,8 +108,10 @@ its driver).
 **The M20** (`robot_protocol: m20`) answers the G23's own calls where it has a meaning for them:
 motion keys "0" / "2" / "4" (ESTOP = `2/22 MotionParam 2`, Soft Emergency Stop; like the G23's,
 the link stays up), `set_policy_mode` 0 / 1 (the Basic / Stair gait, `2/23 GaitParam` 0x1001 /
-0x1003) and `cmd_vel`. Every other call answers `success: false`, `set_safety_lock` included, so
-nothing can engage the safety lock on an M20 today. Its motion host is `10.21.31.103:30000` on its
+0x1003) and `cmd_vel`. Every other key and mode, and `set_speed_scale`, answer `success: false`.
+`set_safety_lock` works as on the G23, because the lock is this node's: it sends the M20 nothing
+(there is no M20 counterpart of `RESET_SAFETY`), and on an M20 it also holds `set_policy_mode`
+back, a gait switch being a change in how the robot moves. Its motion host is `10.21.31.103:30000` on its
 internal LAN: **the same real-robot rule applies to it** — test against
 `motion_host_ip:=127.0.0.1`.
 

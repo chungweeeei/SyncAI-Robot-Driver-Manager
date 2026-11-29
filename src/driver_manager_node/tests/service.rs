@@ -5,14 +5,34 @@ use super::*;
 /// A driver that records what the service layer asked of it. The wire side of each robot is
 /// tested with the robot (`g23/tests/command.rs`, `m20/tests/link.rs`); these tests are of what
 /// is the same for both: the safety lock and the responses.
-#[derive(Default)]
+///
+/// The default is shaped like the G23 (a controller lock to reset, policy mode open under the
+/// lock); `like_the_m20` is the other answer to both.
 struct Recorder {
     calls: Mutex<Vec<String>>,
-    /// What `safety_lock_support` refuses with; None = this robot has a lock to drive
-    no_safety_lock: Option<&'static str>,
+    has_controller_lock: bool,
+    locks_policy_mode: bool,
+}
+
+impl Default for Recorder {
+    fn default() -> Self {
+        Self {
+            calls: Mutex::default(),
+            has_controller_lock: true,
+            locks_policy_mode: false,
+        }
+    }
 }
 
 impl Recorder {
+    fn like_the_m20() -> Self {
+        Self {
+            has_controller_lock: false,
+            locks_policy_mode: true,
+            ..Self::default()
+        }
+    }
+
     fn record(&self, call: String) {
         self.calls.lock().unwrap().push(call);
     }
@@ -44,12 +64,15 @@ impl RobotDriver for Recorder {
         Ok("Policy updated".into())
     }
 
-    fn safety_lock_support(&self) -> Result<(), &'static str> {
-        self.no_safety_lock.map_or(Ok(()), Err)
+    fn locks_policy_mode(&self) -> bool {
+        self.locks_policy_mode
     }
 
-    fn reset_safety(&self) {
-        self.record("reset_safety".into());
+    fn reset_safety(&self) -> bool {
+        if self.has_controller_lock {
+            self.record("reset_safety".into());
+        }
+        self.has_controller_lock
     }
 }
 
@@ -105,17 +128,35 @@ fn engaged_safety_lock_only_lets_estop_through() {
 }
 
 #[test]
-fn policy_mode_is_not_gated_by_the_safety_lock() {
-    let driver = Recorder::default();
+fn policy_mode_is_gated_only_on_a_robot_that_asks_for_it() {
     let safety = SafetyLock::default();
     safety.engage();
 
-    let resp = set_policy_mode(&driver, 1);
+    // The G23's: sent under the lock
+    let driver = Recorder::default();
+    let resp = set_policy_mode(&driver, &safety, 1);
     assert!(resp.success);
     assert_eq!(resp.message, "Policy updated");
     assert_eq!(driver.take(), ["policy 1"]);
 
-    let resp = set_policy_mode(&driver, 2);
+    // The M20's: held back like a motion key, and sent again once released
+    let driver = Recorder::like_the_m20();
+    let resp = set_policy_mode(&driver, &safety, 1);
+    assert!(!resp.success);
+    assert_eq!(resp.message, "LOCKED");
+    assert!(driver.take().is_empty());
+
+    safety.release();
+    assert!(set_policy_mode(&driver, &safety, 1).success);
+    assert_eq!(driver.take(), ["policy 1"]);
+}
+
+#[test]
+fn refused_policy_mode_answers_the_drivers_message() {
+    let driver = Recorder::default();
+    let safety = SafetyLock::default();
+
+    let resp = set_policy_mode(&driver, &safety, 2);
     assert!(!resp.success);
     assert_eq!(resp.message, "Policy mode 2 is not supported");
     assert!(driver.take().is_empty());
@@ -163,20 +204,30 @@ fn set_safety_lock_engages_silently_and_releases_with_a_controller_reset() {
 }
 
 #[test]
-fn set_safety_lock_is_refused_whole_on_a_robot_without_one() {
-    let driver = Recorder {
-        no_safety_lock: Some("Not supported on this robot"),
-        ..Recorder::default()
-    };
+fn set_safety_lock_works_on_a_robot_without_a_controller_lock_and_sends_it_nothing() {
+    let driver = Recorder::like_the_m20();
     let safety = SafetyLock::default();
     let logger = Logger::default();
 
-    for lock in [true, false] {
-        let resp = set_safety_lock(&driver, &safety, &logger, lock);
-        assert!(!resp.success);
-        assert_eq!(resp.message, "Not supported on this robot");
-        // Neither engaged nor reset: the refusal comes before either
-        assert!(!safety.is_engaged());
-        assert!(driver.take().is_empty());
-    }
+    // Nothing to release and nothing to reset
+    let resp = set_safety_lock(&driver, &safety, &logger, false);
+    assert!(resp.success);
+    assert_eq!(resp.message, "System was not locked.");
+
+    let resp = set_safety_lock(&driver, &safety, &logger, true);
+    assert!(resp.success);
+    assert_eq!(resp.message, "Safety lock engaged. Remote control blocked.");
+    assert!(safety.is_engaged());
+
+    // Locked: motion keys but ESTOP are held back, here as on a G23
+    assert_eq!(set_motion_key(&driver, &safety, "0").message, "LOCKED");
+    assert!(set_motion_key(&driver, &safety, ESTOP_KEY).success);
+    assert_eq!(driver.take(), ["key 4"]);
+
+    let resp = set_safety_lock(&driver, &safety, &logger, false);
+    assert!(resp.success);
+    assert_eq!(resp.message, "Safety lock released.");
+    assert!(!safety.is_engaged());
+    // Neither engaging nor releasing asked anything of the driver
+    assert!(driver.take().is_empty());
 }

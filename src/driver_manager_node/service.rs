@@ -43,7 +43,7 @@ impl Services {
             _set_policy: worker.create_service::<SetPolicyMode, _>(
                 "set_policy_mode",
                 |ctx: &mut ServiceContext, req: SetPolicyMode_Request| {
-                    set_policy_mode(&*ctx.driver, req.mode)
+                    set_policy_mode(&*ctx.driver, &ctx.safety, req.mode)
                 },
             )?,
             _set_motion_key: worker.create_service::<SetMotionKey, _>(
@@ -77,8 +77,21 @@ impl Services {
     }
 }
 
-/// Not gated by the safety lock, unlike a motion key (and unlike the reference implementation)
-fn set_policy_mode(driver: &dyn RobotDriver, mode: u8) -> SetPolicyMode_Response {
+/// Gated by the safety lock only on a robot that asks for it (`RobotDriver::locks_policy_mode`):
+/// the M20's is a gait switch, which changes how the robot moves, and the G23's is left open as
+/// it always was (unlike the reference implementation).
+fn set_policy_mode(
+    driver: &dyn RobotDriver,
+    safety: &SafetyLock,
+    mode: u8,
+) -> SetPolicyMode_Response {
+    if driver.locks_policy_mode() && safety.is_engaged() {
+        return SetPolicyMode_Response {
+            success: false,
+            message: "LOCKED".into(),
+        };
+    }
+
     let (success, message) = match driver.set_policy_mode(mode) {
         Ok(message) => (true, message),
         Err(message) => (false, message),
@@ -105,30 +118,24 @@ fn set_motion_key(
     }
 }
 
-/// `true` engages the lock, `false` releases it. Engaging only blocks control: it sends the
+/// `true` engages the lock, `false` releases it. The lock is this node's, so it works the same
+/// on every robot: engaging only blocks control (cmd_vel, motion keys but ESTOP) and sends the
 /// robot nothing, not even a lie-down. Setting the state it is already in is not an error, so
-/// `success` is always true and `message` says whether anything changed. A robot whose lock this
-/// node cannot drive (`RobotDriver::safety_lock_support`) refuses both, the lock untouched.
+/// `success` is always true and `message` says whether anything changed.
 ///
-/// Releasing also resets the controller's own lock (the G23's `RESET_SAFETY`), **every time**,
-/// whether or not this node's lock was engaged: the controller locks itself (ESTOP, damping, a
-/// lost-control judgement) without this node knowing, and before this nothing on the ROS side
-/// could release that lock, so the robot sat in damping until the controller was restarted. On a
-/// controller that is not locked the command is benign: RL / MPC / lying down ignore the target
-/// it sets, and it only zeroes the velocity the controller holds, which the next cmd_vel restores.
+/// Releasing also resets the controller's own lock where the robot has one (the G23's
+/// `RESET_SAFETY`; the M20 has none and is sent nothing), **every time**, whether or not this
+/// node's lock was engaged: the controller locks itself (ESTOP, damping, a lost-control
+/// judgement) without this node knowing, and before this nothing on the ROS side could release
+/// that lock, so the robot sat in damping until the controller was restarted. On a controller
+/// that is not locked the command is benign: RL / MPC / lying down ignore the target it sets, and
+/// it only zeroes the velocity the controller holds, which the next cmd_vel restores.
 fn set_safety_lock(
     driver: &dyn RobotDriver,
     safety: &SafetyLock,
     logger: &Logger,
     lock: bool,
 ) -> SetBool_Response {
-    if let Err(refusal) = driver.safety_lock_support() {
-        return SetBool_Response {
-            success: false,
-            message: refusal.into(),
-        };
-    }
-
     let message = if lock {
         if safety.engage() {
             log_warn!(logger, "[Safety] Safety lock engaged; control blocked");
@@ -139,12 +146,18 @@ fn set_safety_lock(
     } else {
         // Reset the controller first, so no cmd_vel let through by the release below reaches a
         // controller that is still forcing damping
-        driver.reset_safety();
-        if safety.release() {
+        let controller_reset = driver.reset_safety();
+        let released = safety.release();
+        if released {
             log_info!(logger, "[Safety] Safety lock released; control restored");
-            "Safety lock released and controller reset. Send motion key 0 to stand up."
-        } else {
-            "Controller reset. Send motion key 0 to stand up."
+        }
+        match (released, controller_reset) {
+            (true, true) => {
+                "Safety lock released and controller reset. Send motion key 0 to stand up."
+            }
+            (false, true) => "Controller reset. Send motion key 0 to stand up.",
+            (true, false) => "Safety lock released.",
+            (false, false) => "System was not locked.",
         }
     };
 

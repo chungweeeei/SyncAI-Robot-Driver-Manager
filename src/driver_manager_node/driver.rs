@@ -1,8 +1,9 @@
 //! What the ROS interface asks of a robot, whichever robot it is.
 //!
 //! cmd_vel and the four services (`subscriber.rs`, `service.rs`) hold an `Arc<dyn RobotDriver>`
-//! and never learn which robot is behind it: the safety lock, the service responses and their
-//! wording are theirs, and what goes on the wire is the driver's. `g23/` and `m20/` each
+//! and never learn which robot is behind it: the safety lock (this node's, the same on every
+//! robot), the service responses and their wording are theirs, and what goes on the wire is the
+//! driver's. `g23/` and `m20/` each
 //! implement it, and `robot_protocol` picks one at startup (`mod.rs`).
 
 /// The emergency-stop motion key (`syncai_common/SetMotionKey`), the same on every robot and
@@ -35,13 +36,17 @@ pub trait RobotDriver: Send + Sync {
     /// sent.
     fn set_policy_mode(&self, mode: u8) -> Result<String, String>;
 
-    /// Whether `set_safety_lock` works on this robot; `Err` is the message it is refused with,
-    /// the lock untouched. Required rather than defaulted: a robot must say so itself.
-    fn safety_lock_support(&self) -> Result<(), &'static str>;
+    /// Whether `set_policy_mode` is refused while the safety lock is engaged. Required rather
+    /// than defaulted: it decides what a locked robot may still be told, so a robot says so
+    /// itself.
+    fn locks_policy_mode(&self) -> bool;
 
-    /// Clears the robot controller's own safety lock, for `set_safety_lock` with `false`. Called
-    /// only when `safety_lock_support` is `Ok`.
-    fn reset_safety(&self) {}
+    /// Clears the robot controller's own safety lock, for `set_safety_lock` with `false`, and
+    /// says whether it had one to clear. The default is a robot whose only lock is this node's:
+    /// nothing is sent.
+    fn reset_safety(&self) -> bool {
+        false
+    }
 
     /// `set_speed_scale`; false when any gain was refused, or the robot has none to set
     fn set_speed_scale(&self, _gains: VelocityGains) -> bool {

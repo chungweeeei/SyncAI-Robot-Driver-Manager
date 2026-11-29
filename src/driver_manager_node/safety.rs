@@ -6,12 +6,15 @@ use ros_env::std_msgs::msg::Bool;
 
 use super::concurrency::lock;
 
-/// While engaged, `set_motion_key` only lets ESTOP through and cmd_vel is dropped without
-/// sending anything; only the `set_safety_lock` service (with `false`) releases it.
+/// This node's lock, the same on every robot. While engaged, `set_motion_key` only lets ESTOP
+/// through and cmd_vel is dropped without sending anything; only the `set_safety_lock` service
+/// (with `false`) releases it.
 ///
 /// Nothing engages it automatically (README, "Known limitations"): only `set_safety_lock` with
 /// `true` does, and that sends the robot no command.
-/// Also, unlike the reference implementation, set_policy_mode is **not** gated by it.
+/// `set_policy_mode` is held back only on a robot that asks for it
+/// (`RobotDriver::locks_policy_mode`): the M20's gait switch, not the G23's policy index, which
+/// unlike the reference implementation has never been gated.
 ///
 /// Every state change is published on the latched `safety_locked` topic (see
 /// [`SafetyLock::new`]); `Default` builds one without a publisher, for tests.

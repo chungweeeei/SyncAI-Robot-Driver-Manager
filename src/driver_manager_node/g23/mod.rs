@@ -110,16 +110,18 @@ impl RobotDriver for G23Driver {
         Ok("Policy updated".into())
     }
 
-    fn safety_lock_support(&self) -> Result<(), &'static str> {
-        Ok(())
+    /// A policy index goes out under the lock too, as it always has on the G23
+    fn locks_policy_mode(&self) -> bool {
+        false
     }
 
-    fn reset_safety(&self) {
+    fn reset_safety(&self) -> bool {
         self.command.reset_safety();
         log_info!(
             &self.logger,
             "[Safety] RESET_SAFETY sent; the controller waits for a stand command (motion key 0)"
         );
+        true
     }
 
     fn set_speed_scale(&self, gains: VelocityGains) -> bool {
