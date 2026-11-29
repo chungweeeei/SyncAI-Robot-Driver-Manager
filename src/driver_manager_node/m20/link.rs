@@ -44,12 +44,12 @@ pub struct M20Config {
 ///   sends zero `STOP_REPEATS` times and goes quiet. That is a cmd_vel watchdog the G23 path does
 ///   not have: the manual does not say what the M20 does when axis commands stop, so a publisher
 ///   that dies mid-motion must not leave it walking.
-/// * `m20_recv`: counts every datagram for the monitor's telemetry row and logs `MotionState`
-///   changes from the basic status report, so a stand or lie-down can be checked in the pane.
-///   Nothing is published.
+/// * `m20_recv`: counts every datagram for the monitor's telemetry row and logs each change of
+///   `MotionState` and `Gait` in the basic status report, so a stand, a lie-down or a gait
+///   switch can be checked in the pane. Nothing is published.
 ///
-/// Motion-state commands (stand / lie down) are sent from the caller's thread, once: like the
-/// G23's motion keys, there is no acknowledgement and no retry.
+/// Motion-state commands (stand / lie down / ESTOP) and gait switches are sent from the
+/// caller's thread, once: like the G23's motion keys, there is no acknowledgement and no retry.
 pub struct M20Link {
     shared: Arc<Shared>,
     // Each stops and joins when the link drops

@@ -67,9 +67,7 @@ def model_params_file(model: str) -> str:
     """params/models/<model>.yaml in this package's share; raises when the model has none.
 
     The model's file is loaded after params_file and wins key by key. params_file holds only
-    what every model shares (the sensor monitor); each model's own keys are in its file:
-    g23.yaml has the G23's protocol, UDP endpoints and velocity scales, m20.yaml the M20's
-    protocol, endpoint and lidar topics.
+    what every model shares (the sensor monitor); everything that is one robot's is in its file.
 
     Nothing falls back, as in the workspace's own launches: without its file a robot would come
     up on the code defaults (telemetry 0.0.0.0:50012, every scale 1.0), bind and look healthy,

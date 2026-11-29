@@ -77,9 +77,8 @@ impl VelocityScale {
     }
 }
 
-/// The G23 gait controller's UDP endpoints, declared only when `robot_protocol` is `g23` (the
-/// M20's counterpart is `M20Parameters`). They cannot change once the sockets are open, so they
-/// are read-only.
+/// The G23 gait controller's UDP endpoints. They cannot change once the sockets are open, so
+/// they are read-only.
 pub struct G23Parameters {
     pub telemetry_recv_ip: ReadOnlyParameter<Arc<str>>,
     pub telemetry_recv_port: ReadOnlyParameter<i64>,

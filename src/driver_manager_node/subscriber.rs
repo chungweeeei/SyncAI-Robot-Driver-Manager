@@ -5,8 +5,8 @@ use std::sync::Arc;
 use super::driver::RobotDriver;
 use super::safety::SafetyLock;
 
-/// cmd_vel gets its own worker (the equivalent of an rclcpp MutuallyExclusive callback group):
-/// the high-rate command stream runs on its own thread and is never blocked by a service.
+/// cmd_vel gets its own worker, so the high-rate command stream runs on its own thread and is
+/// never blocked by a service (`mod.rs` has the node's whole threading table).
 pub struct Subscribers {
     _worker: Worker<CmdVelContext>,
     _cmd_vel: WorkerSubscription<Twist, CmdVelContext>,

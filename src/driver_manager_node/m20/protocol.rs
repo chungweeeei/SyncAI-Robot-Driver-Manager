@@ -13,10 +13,11 @@
 //! {"PatrolDevice":{"Type":<u32>,"Command":<u32>,"Time":"YYYY-MM-DD HH:MM:SS","Items":{...}}}
 //! ```
 //!
-//! Only what stand / lie down / move / switch gait needs is here: heartbeat (100/100), usage mode
-//! (1101/5), motion state (2/22), the axis command (2/21) and the gait switch (2/23), plus reading
-//! `MotionState` and `Gait` back out of the robot's basic status report (1002/6). The JSON is written by hand: every body is a fixed
-//! shape of numbers, which keeps the package free of a serde dependency.
+//! Only what stand / lie down / stop / move / switch gait needs is here: heartbeat (100/100),
+//! usage mode (1101/5), motion state (2/22), the axis command (2/21) and the gait switch (2/23),
+//! plus reading `MotionState` and `Gait` back out of the robot's basic status report (1002/6).
+//! The JSON is written by hand: every body is a fixed shape of numbers, which keeps the package
+//! free of a serde dependency.
 
 /// The four synchronisation bytes every datagram starts with, in both directions
 pub const SYNC: [u8; 4] = [0xEB, 0x91, 0xEB, 0x90];
@@ -42,18 +43,12 @@ pub const USAGE_MODE_REGULAR: i32 = 0;
 /// `MotionParam` values of the motion-state switch this node sends (the manual's table also has
 /// Idle 0, Power-on Damping 3 and Standard Motion State 6)
 pub const MOTION_PARAM_STAND: i32 = 1;
-/// Soft Emergency Stop: the M20's counterpart of the G23's `ESTOP` (motion key 4). Like the
-/// G23's, it is one command on the link and nothing more: the socket, the heartbeat and the
-/// axis path stay up, so a stand (key 0) afterwards reaches the robot without a restart.
+/// Soft Emergency Stop: the M20's counterpart of the G23's `ESTOP` (motion key 4)
 pub const MOTION_PARAM_SOFT_ESTOP: i32 = 2;
 pub const MOTION_PARAM_SIT: i32 = 4;
 
-/// The `set_motion_key` keys the M20 answers, mapped to its `MotionParam`.
-///
-/// The keys are the G23's (`syncai_common/SetMotionKey`, see `protocol::motion_key_command`),
-/// so a caller written for the G23 stands, lies down and emergency-stops the M20 unchanged.
-/// Only those three have an M20 meaning so far; every other key (locomotion, damping, MPC) is
-/// refused rather than guessed at.
+/// The `set_motion_key` keys the M20 answers, mapped to its `MotionParam`. The keys are the
+/// G23's (`syncai_common/SetMotionKey`); only these three have an M20 meaning so far.
 pub fn motion_param_for_key(key: &str) -> Option<i32> {
     match key {
         "0" => Some(MOTION_PARAM_STAND),
@@ -71,8 +66,7 @@ pub const GAIT_PARAM_STAIRS: i32 = 0x1003;
 
 /// The `set_policy_mode` modes the M20 answers, mapped to its `GaitParam`: 0 the flat (Basic)
 /// gait, 1 the stair gait. 1 is what the controllers' stair mode sends (`stair_policy_mode: 1`,
-/// HIMLOCO on the G23), so the same call climbs on either robot. Every other mode is refused
-/// rather than guessed at.
+/// HIMLOCO on the G23), so the same call climbs on either robot.
 pub fn gait_param_for_policy(mode: u8) -> Option<i32> {
     match mode {
         0 => Some(GAIT_PARAM_BASIC),

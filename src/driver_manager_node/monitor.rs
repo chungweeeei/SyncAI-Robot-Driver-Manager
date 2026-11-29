@@ -30,9 +30,8 @@ pub struct LidarTopics {
 ///
 /// One worker of their own, so the camera's 30 Hz JPEGs and the lidar IMU's 200 Hz never queue
 /// behind cmd_vel or a service. Every subscription is best-effort, which matches both a
-/// reliable and a best-effort publisher. Relative names resolve under `/<robot_id>`, where the
-/// G23's Livox driver and syncai_camera_feeder publish; the M20's vendor topics have no
-/// namespace, so its params file names them absolutely.
+/// reliable and a best-effort publisher. Which lidar topics, and why, is each robot's params
+/// file's (`params/models/<robot_model>.yaml`).
 pub struct SensorSubscriptions {
     _worker: Worker<Arc<SensorHealth>>,
     /// A subscription of whichever message type `monitor_lidar_type` names, held only to stay

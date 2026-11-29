@@ -10,9 +10,8 @@ use std::sync::Arc;
 use super::driver::{ESTOP_KEY, RobotDriver, VelocityGains};
 use super::safety::SafetyLock;
 
-/// The four services share one worker (the equivalent of an rclcpp MutuallyExclusive callback
-/// group): they run one at a time, but on a different thread from the cmd_vel worker, so the
-/// two can run concurrently.
+/// The four services share one worker: they run one at a time, but on a different thread from
+/// the cmd_vel worker, so a service and a cmd_vel can run concurrently.
 ///
 /// Nothing here knows which robot it serves. What a call sends, and whether the robot has a
 /// meaning for it at all, is the driver's (`driver.rs`); the safety lock and the wording of an

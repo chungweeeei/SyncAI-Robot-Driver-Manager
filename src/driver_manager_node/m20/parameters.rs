@@ -6,8 +6,7 @@ use std::time::Duration;
 use super::super::parameters::{read_only_at_least, read_only_port, read_only_text, socket_addr};
 use super::link::M20Config;
 
-/// The Lynx M20's endpoint and how cmd_vel maps onto its axis command. Declared only when
-/// `robot_protocol` is `m20`, as `G23Parameters` / `VelocityScale` only when it is `g23`.
+/// The Lynx M20's endpoint and how cmd_vel maps onto its axis command.
 ///
 /// The axis command is a fraction of the gait's maximum speed per axis, not a velocity, so
 /// `max_*` are those maxima in cmd_vel's units. None of them is measured: the defaults sit
@@ -62,8 +61,6 @@ impl M20Parameters {
                 0.3,
                 "seconds a cmd_vel is re-sent at 20 Hz before the M20 is sent a stop",
             )?,
-            // Absolute for the same reason as the monitor's M20 topics: the vendor's stack
-            // publishes it with no namespace
             battery_topic: read_only_text(
                 node,
                 "battery_topic",

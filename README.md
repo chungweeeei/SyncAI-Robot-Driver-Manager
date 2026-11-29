@@ -110,27 +110,33 @@ cargo test --target-dir /workspace/build/.clippy
 ├── launch/driver_manager.launch.py   # robot_id (namespace) and robot_model (params file) from system.ini
 ├── params/driver_manager_params.yaml # what every model shares: the monitor's period and timeouts
 ├── params/models/g23.yaml  # G23: protocol, UDP addresses, Livox topics, velocity correction gains
-├── params/models/m20.yaml  # Lynx M20: protocol, motion host, axis full scale, vendor lidar topics
+├── params/models/m20.yaml  # Lynx M20: protocol, motion host, axis full scale, battery and monitor topics
 ├── src/
 │   ├── main.rs
 │   └── driver_manager_node/
-│       ├── mod.rs          # wiring: parameters → sockets → pub/sub/service → telemetry thread
-│       ├── parameters.rs   # robot_protocol, then that robot's set: G23 (UDP, gains) or M20; monitor
-│       ├── protocol.rs     # pure packet <-> struct functions; cargo test needs no ROS
-│       ├── session.rs      # UDP sockets
-│       ├── command.rs      # send commands to the controller, safety lock
-│       ├── telemetry.rs    # receive telemetry and publish it as ROS messages
+│       ├── mod.rs          # wiring: robot_protocol → that robot's open() → workers / services / monitor
+│       ├── driver.rs       # trait RobotDriver: what cmd_vel and the services ask of either robot
+│       ├── service.rs      # set_motion_key / set_policy_mode / set_speed_scale / set_safety_lock
+│       ├── subscriber.rs   # cmd_vel
+│       ├── safety.rs       # SafetyLock and its safety_locked topic
+│       ├── battery.rs      # one Battery from either robot -> battery_state
+│       ├── parameters.rs   # robot_protocol, the monitor's parameters, the shared declare helpers
 │       ├── health.rs       # pure sensor bookkeeping: rates, statuses, the stdout table
 │       ├── monitor.rs      # lidar / camera subscriptions + the status-table thread
-│       ├── publishers.rs   # imu / motor_states (+ _low_rate) / battery_state / mode / safety_locked
-│       ├── subscriber.rs   # cmd_vel -> AXES (G23) / the M20 link
-│       ├── drive.rs        # which robot: G23 (CommandLink) or M20 (M20Link)
-│       ├── m20_protocol.rs # pure Lynx M20 header + JSON functions; cargo test needs no ROS
-│       ├── m20_link.rs     # the M20 socket: heartbeat, 20 Hz axis command, status log
-│       ├── m20_battery.rs  # pure: the M20's battery packs -> one Battery
-│       ├── m20_battery_forwarder.rs # /BATTERY_DATA -> battery_state (M20)
-│       ├── service.rs      # set_motion_key / set_policy_mode / set_speed_scale / set_safety_lock
-│       └── tests/          # unit tests, one file per module (included with #[path])
+│       ├── concurrency.rs  # BackgroundThread (stopped and joined on drop), poison-tolerant lock
+│       ├── udp.rs          # connected socket, receive timeout
+│       ├── g23/            # the G23: G23Driver (mod.rs) and
+│       │   ├── protocol.rs   # pure ASCII packet <-> struct functions; cargo test needs no ROS
+│       │   ├── command.rs    # CommandLink: one method per ASCII command
+│       │   ├── telemetry.rs  # the receive thread and the topics it publishes
+│       │   └── parameters.rs # UDP endpoints, scale_*
+│       ├── m20/            # the Lynx M20: open() (mod.rs) and
+│       │   ├── protocol.rs   # pure header + JSON functions; cargo test needs no ROS
+│       │   ├── link.rs       # M20Link (the driver): heartbeat, 20 Hz axis command, status log
+│       │   ├── battery.rs    # pure: the battery packs -> one Battery
+│       │   ├── battery_forwarder.rs # /BATTERY_DATA -> battery_state
+│       │   └── parameters.rs # motion host, max_*, cmd_timeout, battery_topic
+│       └── */tests/        # unit tests beside each module (included with #[path])
 │
 │   # Only for developing this repo on its own; SyncAI-Robot-Workspace does not use these
 ├── interface.repos         # vcstool list: where the shared syncai_common messages come from
@@ -195,7 +201,7 @@ The launch passes two files, the second winning key by key:
 | File | Holds |
 | --- | --- |
 | `params/driver_manager_params.yaml` (`params_file:=`) | what every model shares: the sensor monitor's period and timeouts |
-| `params/models/<robot_model>.yaml` | everything that is one robot's: `g23.yaml` the protocol, UDP endpoints, Livox topics and velocity scales; `m20.yaml` the protocol, motion host, axis full scale and the vendor's lidar topics |
+| `params/models/<robot_model>.yaml` | everything that is one robot's: `g23.yaml` the protocol, UDP endpoints, Livox topics and velocity scales; `m20.yaml` the protocol, motion host, axis full scale, and the battery and monitor topics |
 
 `<robot_model>` is `[system] robot_model` of the system INI, read as `g23` (with a warning) when the
 key is missing, as the Workspace's own launches read it. **A model with no file is refused**: the
@@ -234,8 +240,9 @@ weaved on a straight line.
 A heartbeat (`100/100`) goes out every 500 ms from start-up, followed once by Regular mode: the
 robot reports its status only to an address that keeps sending heartbeats, and honours axis
 commands only in Regular mode. The node logs each change of the reported `MotionState` (e.g.
-`[M20] MotionState 1 (stand)`) and `Gait` (`[M20] Gait 14 (stair)`: the report numbers the gaits 1 / 14,
-not as the `GaitParam` sent; how a `set_policy_mode` is checked) and counts the robot's datagrams in the monitor's telemetry row;
+`[M20] MotionState 1 (stand)`) and `Gait` (`[M20] Gait 4099 (stair)`: robot01 reports the
+`GaitParam` it was sent, 0x1001 / 0x1003, where DEEP Robotics' keyboard script reads 1 / 14, and
+both are named; how a `set_policy_mode` is checked) and counts the robot's datagrams in the monitor's telemetry row;
 it publishes none of the other G23 topics (`imu`, `motor_states`, `mode`), and opens neither G23
 socket.
 
@@ -243,7 +250,7 @@ socket.
 with the same QoS, so `syncai_robot_state` and charge.xml's `WaitForCharging` need not know which
 robot they read. On the M20 it comes from the vendor's `/BATTERY_DATA` (`drdds/msg/BatteryData`,
 1 Hz, `battery_topic`; absolute, the vendor's stack has no namespace), one entry per pack. The M20
-has two packs in parallel, combined into one battery (`m20_battery.rs`):
+has two packs in parallel, combined into one battery (`m20/battery.rs`):
 
 | `BatteryState` | G23 (`BMS_V2` telemetry) | M20 (`/BATTERY_DATA`, both packs) |
 | --- | --- | --- |
@@ -267,6 +274,34 @@ UTC, not local time, for want of a time zone database in std.
 
 Testing without the robot: `-p robot_protocol:=m20 -p motion_host_ip:=127.0.0.1` and a UDP listener
 on 30000; **never point it at `10.21.31.103` with the robot in reach of people**.
+
+### The G23's velocity scales
+
+The gait controller under-tracks cmd_vel, so each axis is multiplied by its direction's gain
+(`scale_*`, `params/models/g23.yaml`) before the `AXES` datagram goes out. The forward and turn
+gains were measured on robot01 against `/odom`: yaw from the lidar IMU's gyro (a direct
+measurement), forward speed differentiated from the LIO pose (the softer number). Only
+steady-state points count, since a bin taken while the command is still ramping measures the
+ramp, not the gain. Two navigation runs, each holding one plateau long enough to matter:
+
+| Run | Scale | Command | Measured | Ratio | n |
+| --- | --- | --- | --- | --- | --- |
+| A | 1.00 | 0.80 m/s | 0.624 | 0.78 | 153 |
+| A | 1.00 | 1.30 rad/s | 0.695 | 0.53 | 125 |
+| B | 1.15 | 0.60 m/s | 0.495 | 0.82 | 321 |
+| B | 1.67 | 0.65 rad/s | 0.776 | 1.19 | 202 |
+
+The shipped values fold run B's residual error back in: 1.15 / 0.82 and 1.67 / 1.19, both landing
+on 1.40.
+
+**Known weak.** This is one plateau per axis per run, and the two runs do not agree with each
+other: run B reached 0.776 rad/s from an `AXES` value of 1.09, more output from less input than
+run A's 0.695 at 1.30. So the response is not a fixed gain, and an earlier reading of it as "gain
+plus a hard ceiling at 0.69" was wrong (that curve was built from ramp transients). Until someone
+runs an open-loop sweep (hold each of vx 0.2-0.6 and wz 0.2-1.0 for 3-5 s and record the
+plateaus), treat these as a working correction, not a calibration, and keep the nav-side commands
+modest (`syncai_controller`'s `controller_server_params.yaml`). Lateral and reverse are 1.0,
+unmeasured.
 
 ### Sensor status on stdout
 
@@ -297,6 +332,15 @@ every 0.5 s): `WARN` into `STALE` / `NO DATA` / `ERROR`, `INFO` on recovery; `OK
 command row is not logged. The table replaces the old once-a-second `[Telemetry] Received N bytes`
 line.
 
+**Why the M20's lidar row is not the lidar's own topic** (robot01, 2026-11-27). The vendor's
+`/LIDAR/POINTS_UDP` is ~2.8 MB at 10 Hz (~108 k points), relayed from 10.21.31.106 (ROS 2 Foxy,
+asynchronous publishing), and Fast DDS sends one unicast copy per subscribing process: this node
+subscribing it only to count messages doubled what the relay sends every 0.1 s. With two
+subscribers the cloud arrived ~78 ms after the relay's stamp, 3.7 ms of it the network — latency
+Point-LIO's pose, and so the controller, carried. `pointlio/body_cloud` is the same scans after
+Point-LIO (~1.2 k points). A lidar that stops alone is warned about by Point-LIO itself
+(`lidar_source_timeout`).
+
 Watching the lidar and camera costs a deserialised copy of every message in this process (a ~20k
 point CustomMsg at 10 Hz, a JPEG at 30 Hz): rclrs has no serialized subscription to avoid it.
 
@@ -308,12 +352,14 @@ point CustomMsg at 10 Hz, a JPEG at 30 Hz): rclrs has no serialized subscription
 | The four services | one shared Worker, run one at a time | `services_cb_group_` |
 | Telemetry receive (G23) | its own `std::thread`, outside the executor | same |
 | M20 send / receive (M20) | two `std::thread`s in `M20Link`: heartbeat + 20 Hz axis command, status | — (Rust-only) |
+| M20 battery (M20) | one rclrs Worker of its own: `/BATTERY_DATA` → `battery_state` | — (Rust-only) |
 | Lidar / camera subscriptions | one rclrs Worker of their own | — (Rust-only) |
 | Status table | its own `std::thread` (`monitor`) | — (Rust-only) |
 
-Everything shared across workers / threads (velocity gains, the safety lock, the command socket) is
-thread-safe: the gains are ROS parameters, the safety lock is an `AtomicBool`, and the socket is an
-`Arc<UdpSocket>`.
+The cmd_vel and services workers share the robot's driver (`Arc<dyn RobotDriver>`) and the safety
+lock, both thread-safe: the driver's methods take `&self` (a UDP `send` needs no lock, the G23's
+gains are ROS parameters, the M20's newest cmd_vel is behind a mutex), and the lock is an
+`AtomicBool`.
 
 ### Differences from the C++ version
 
@@ -348,10 +394,11 @@ thread-safe: the gains are ROS parameters, the safety lock is an `AtomicBool`, a
 cd /workspace/src/syncai_driver_manager && cargo test --target-dir /workspace/build/.clippy
 ```
 
-The unit tests are in `src/driver_manager_node/tests/`, one file per module, each included at the
-end of its module with `#[cfg(test)] #[path = "tests/<module>.rs"] mod tests;`, so they can still
-test private functions. `protocol.rs`, `m20_protocol.rs` and `health.rs` are pure functions, so
-their unit tests need neither a ROS environment nor the robot. For end-to-end tests use loopback
+The unit tests are in a `tests/` directory beside the modules they test (`tests/`, `g23/tests/`,
+`m20/tests/`), one file per module, each included at the end of its module with `#[cfg(test)] #[path = "tests/<module>.rs"] mod tests;`, so they can still
+test private functions. `g23/protocol.rs`, `m20/protocol.rs`, `m20/battery.rs` and `health.rs` are
+pure functions, and the rest (the command link, the M20 link, the service logic against a
+recording driver) use loopback sockets at most, so no unit test needs a ROS graph or the robot. For end-to-end tests use loopback
 (`-p telemetry_recv_ip:=127.0.0.1 -p command_target_ip:=127.0.0.1` plus different ports) and a
 separate `ROS_DOMAIN_ID`, and **never send commands to `192.168.1.120`**: that is the real robot's
 controller.

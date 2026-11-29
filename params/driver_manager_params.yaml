@@ -9,12 +9,10 @@
 #
 # This file holds what every robot model shares (today: the sensor monitor's
 # period and timeouts). What belongs to one model is in
-# params/models/<robot_model>.yaml, which the launch loads after this file:
-# the G23's UDP endpoints, velocity scales and lidar topics are in g23.yaml,
-# the M20's protocol, endpoint and lidar topics in m20.yaml. Run without the
-# launch (or with params_file alone and no model file), the G23 keys fall back
-# to their code defaults — telemetry 0.0.0.0:50012 and every scale 1.0 —
-# which do NOT match robot01 (the lidar topics' defaults are the G23's).
+# params/models/<robot_model>.yaml, which the launch loads after this file.
+# Run without the launch (or with this file alone), a G23 comes up on its code
+# defaults — telemetry 0.0.0.0:50012 and every scale 1.0 — which do NOT match
+# robot01.
 /**:
   ros__parameters:
     # --- Sensor monitor (the status table on stdout) ---
@@ -31,8 +29,9 @@
     #   imu        the G23's MID360 IMU at 200 Hz (40 periods; still
     #              10 periods of a 50 Hz IMU)                          -> 0.2 s
     #   camera     camera_feeder's image_raw/compressed at 30 Hz       -> 1.0 s
-    # The M20's /LIDAR/POINTS_UDP and /IMU rates are unmeasured; if either is
-    # slower, set its timeout in params/models/m20.yaml.
+    # The M20's rows read Point-LIO's body_cloud and the vendor's /IMU, whose
+    # rate is unmeasured; if either is slower, set its timeout in
+    # params/models/m20.yaml.
     monitor_telemetry_timeout: 1.0
     monitor_lidar_timeout: 0.5
     monitor_imu_timeout: 0.2

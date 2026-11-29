@@ -101,8 +101,7 @@ impl TelemetryLoop {
             };
 
             // Counted whether or not any section parses: an arriving datagram is the proof that
-            // the UDP link is alive, and the monitor's table shows it (with its source address)
-            // in place of the per-second "Received N bytes" line this used to log
+            // the UDP link is alive, and the monitor's table shows it with its source address
             let line = String::from_utf8_lossy(&buf[..n]);
             let (telemetry, warnings) = protocol::parse_telemetry(&line);
             self.health.record_telemetry(from, !warnings.is_empty());

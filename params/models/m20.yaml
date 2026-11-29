@@ -1,17 +1,13 @@
 # DEEP Robotics Lynx M20: loaded after driver_manager_params.yaml when the
 # INI's [system] robot_model is m20 (launch/driver_manager.launch.py), and wins
-# key by key. The G23's telemetry_* / command_* / scale_* are in g23.yaml,
-# which is not loaded on an M20, and the node does not even declare them when
-# robot_protocol is m20 (as it declares none of the keys below on a G23).
-#
-# Bare /** key for the same reason as the factory file (rclrs does not expand
-# /**/driver_manager).
+# key by key. Only an M20's keys are here: the node declares a robot's own
+# parameters and no other's, so a G23 key set in this file would be refused.
 /**:
   ros__parameters:
-    # Speak the M20's protocol (16-byte header + JSON, manual V0.0.9-0) instead
-    # of the G23 gait controller's ASCII. Only stand (motion key "0"), lie down
-    # ("2"), cmd_vel and the gait switch (set_policy_mode 0 flat / 1 stairs) are
-    # implemented; every other key and service answers an error. Read first: it decides which robot's parameters are declared.
+    # The M20's protocol (16-byte header + JSON, manual V0.0.9-0). Behind the
+    # same ROS interface only stand (motion key "0"), lie down ("2"), ESTOP
+    # ("4"), cmd_vel and the gait switch (set_policy_mode 0 flat / 1 stairs) do
+    # anything; every other call answers success: false.
     robot_protocol: "m20"
 
     # The motion host's UDP protocol server, on the robot's internal LAN.
@@ -39,31 +35,22 @@
     # ~10 Hz and the controller at 20 Hz, so 0.3 s rides out two lost messages.
     cmd_timeout: 0.3
 
+    # The vendor's stack publishes with NO namespace (DDS domain 0, from the
+    # robot's other computers), so its topics are named absolutely: a relative
+    # name would resolve under /<robot_id> and read NO DATA forever.
+    # /BATTERY_DATA and /IMU are the only names this node uses outside
+    # /<robot_id>, and only because the publisher is not ours.
+
     # The vendor's battery (drdds/msg/BatteryData, one entry per pack, 1 Hz),
-    # re-published as battery_state — the same sensor_msgs/BatteryState the
-    # G23's telemetry gives, the two packs combined into one battery. Absolute
-    # for the reason the monitor topics below are.
+    # re-published as battery_state with the packs combined into one battery.
     battery_topic: "/BATTERY_DATA"
 
-    # The M20's lidar is the vendor stack's, not a Livox driver of ours: both
-    # lidars merged into one PointCloud2 on /LIDAR/POINTS_UDP, and its IMU on
-    # /IMU, published on DDS domain 0 from the robot's other computers with NO
-    # namespace. The names are absolute for that reason (a relative name would
-    # resolve to /<robot_id>/LIDAR/POINTS_UDP and the row would read NO DATA
-    # forever) — the one place this node names a topic outside /<robot_id>, and
-    # only because the publisher is not ours.
-    #
-    # The lidar row reads Point-LIO's body_cloud, not /LIDAR/POINTS_UDP
-    # (2026-11-27): the vendor cloud is ~2.8 MB at 10 Hz (~108 k points), and
-    # Fast DDS sends one unicast copy per subscribing process, so this node
-    # subscribing it only to count messages doubled what the relay on
-    # 10.21.31.106 (ROS 2 Foxy, asynchronous publishing) sends every 0.1 s.
-    # robot01 measured the cloud arriving ~78 ms after the relay's stamp with
-    # two subscribers, 3.7 ms of it the network -- latency Point-LIO's pose,
-    # and so the controller, carries. body_cloud is the same scans after
-    # Point-LIO (~1.2 k points), so the row now also goes STALE when Point-LIO
-    # stops; a lidar that stops alone is WARNed by Point-LIO itself
-    # (lidar_source_timeout). Relative: Point-LIO publishes under /<robot_id>.
+    # The lidar row reads Point-LIO's body_cloud (relative: it is ours), not
+    # the vendor's /LIDAR/POINTS_UDP: every subscriber of that ~2.8 MB cloud
+    # costs the vendor's relay one more copy each 0.1 s, which robot01 showed as
+    # latency in Point-LIO's pose (README, "Sensor status on stdout"). So the
+    # row also goes STALE when Point-LIO stops; a lidar that stops alone is
+    # WARNed by Point-LIO itself (lidar_source_timeout).
     monitor_lidar_topic: "pointlio/body_cloud"
     monitor_lidar_type: "pointcloud2"
     monitor_imu_topic: "/IMU"

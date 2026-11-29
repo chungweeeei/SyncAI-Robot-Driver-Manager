@@ -38,7 +38,8 @@ const LOG_THROTTLE: Duration = Duration::from_secs(1);
 /// during construction; if any fails an error is returned, so the node never comes up
 /// half-connected.
 ///
-/// Threading (mirrors the callback groups of the C++ version):
+/// Threading. An rclrs Worker is what an rclcpp MutuallyExclusive callback group is, with a
+/// thread of its own: its callbacks run one at a time, and two workers run concurrently.
 ///
 /// | Work              | Runs on                                                       |
 /// |-------------------|---------------------------------------------------------------|

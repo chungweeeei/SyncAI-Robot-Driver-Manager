@@ -9,10 +9,9 @@ use super::battery::{PackReading, combine};
 
 const LOG_THROTTLE: Duration = Duration::from_secs(10);
 
-/// The Lynx M20's `battery_state`: the vendor's `/BATTERY_DATA` (`drdds/msg/BatteryData`)
-/// re-published as the `sensor_msgs/BatteryState` the G23's telemetry thread publishes, on the
-/// same topic with the same QoS, so `syncai_robot_state` and charge.xml's `WaitForCharging` read
-/// either robot alike. The packs are combined in `battery.rs`.
+/// The Lynx M20's `battery_state`: the vendor's `/BATTERY_DATA` (`drdds/msg/BatteryData`), its
+/// packs combined in `battery.rs`, re-published through the publisher and message both robots
+/// share (`battery::create_battery_state`).
 ///
 /// One Worker of its own: one message a second, and nothing else on it to wait behind.
 pub struct M20BatteryForwarder {
