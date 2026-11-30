@@ -13,10 +13,11 @@
 //! {"PatrolDevice":{"Type":<u32>,"Command":<u32>,"Time":"YYYY-MM-DD HH:MM:SS","Items":{...}}}
 //! ```
 //!
-//! Only what stand / lie down / stop / move / switch gait / charge needs is here: heartbeat
-//! (100/100), usage mode (1101/5), motion state (2/22), the axis command (2/21), the gait switch
-//! (2/23) and autonomous charging (2/24), plus reading `MotionState`, `Gait` and `Charge` back out
-//! of the robot's basic status report (1002/6).
+//! Only what stand / lie down / stop / move / switch gait needs is here: heartbeat (100/100),
+//! usage mode (1101/5), motion state (2/22), the axis command (2/21) and the gait switch (2/23),
+//! plus reading `MotionState`, `Gait` and `Charge` back out of the robot's basic status report
+//! (1002/6). Docking is started by the robot's own DDS service `/CHARGE`, not over this protocol:
+//! robot01 never answered the 2/24 of an old manual's appendix (2026-11-30).
 //! The JSON is written by hand: every body is a fixed shape of numbers, which keeps the package
 //! free of a serde dependency.
 
@@ -35,12 +36,6 @@ pub const AXIS: (u32, u32) = (2, 21);
 /// back; the (Type, Command) and `GaitParam` values are the manual's, as an earlier in-house M20
 /// bridge (`robot_bridge`'s `send_gait_switch`) sent them.
 pub const GAIT: (u32, u32) = (2, 23);
-/// Autonomous charging: the robot finds the dock's reflector posts and walks onto it by itself,
-/// from about 1 m in front of the dock, facing it. Not in either manual's command sections: only
-/// V0.0.4-0's Appendix 1 sends it ("an autonomous charging command", empty Items), and V0.0.9-0
-/// dropped that example. Unverified on a robot: which usage mode it needs, whether a second one
-/// leaves the dock.
-pub const CHARGE: (u32, u32) = (2, 24);
 
 /// `Mode` of the usage-mode switch: axis commands are honoured only in Regular mode (0);
 /// Navigation mode (1) hands the robot to the vendor's own navigation, Assist (2) to its
@@ -91,6 +86,9 @@ pub fn gait_name(gait: i64) -> &'static str {
         // 1 / 14: both are read, or the log says "unknown" after every switch
         1 | 0x1001 => "basic",
         14 | 0x1003 => "stair",
+        // Not in the manual: what robot01 reported while /CHARGE docked it (2026-11-30)
+        0x3001 => "docking (0x3001)",
+        0x3004 => "docking (0x3004)",
         _ => "unknown",
     }
 }
@@ -137,11 +135,6 @@ pub fn velocity_ratio(value: f64, max: f64) -> f64 {
 }
 
 pub fn heartbeat_items() -> String {
-    "{}".into()
-}
-
-/// The charge command's Items: none, as the manual's sample sends it
-pub fn charge_items() -> String {
     "{}".into()
 }
 

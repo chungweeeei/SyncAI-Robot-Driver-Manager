@@ -111,13 +111,7 @@ fn gait_names_include_what_the_robot_reports() {
     assert_eq!(gait_name(0x1001), "basic");
     assert_eq!(gait_name(0x1003), "stair");
     assert_eq!(gait_name(4097), "basic");
-}
-
-#[test]
-fn charge_is_type_2_command_24_with_no_items() {
-    let asdu = asdu(CHARGE, "2023-01-01 00:00:00", &charge_items());
-    assert!(asdu.contains("\"Type\":2,\"Command\":24,"));
-    assert!(asdu.ends_with("\"Items\":{}}}"));
+    assert_eq!(gait_name(12289), "docking (0x3001)");
 }
 
 #[test]

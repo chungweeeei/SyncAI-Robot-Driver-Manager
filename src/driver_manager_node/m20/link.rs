@@ -156,16 +156,6 @@ impl M20Link {
     pub fn set_gait(&self, param: i32) {
         self.shared.send(m20::GAIT, &m20::gait_items(param));
     }
-
-    /// Sends the autonomous-charging command once. The axis command and its trailing stops are
-    /// dropped and one zero sent first, as for a stand: the robot drives itself onto the dock and
-    /// must not still be walking a stale cmd_vel. A cmd_vel after it is forwarded again, and would
-    /// fight the docking: not sending one meanwhile is the caller's.
-    pub fn send_charge(&self) {
-        *self.shared.axis() = AxisState::default();
-        self.shared.send(m20::AXIS, &m20::axis_items(0.0, 0.0, 0.0));
-        self.shared.send(m20::CHARGE, &m20::charge_items());
-    }
 }
 
 /// The M20 behind the ROS interface. It answers the G23's own keys and modes where it has a
@@ -211,12 +201,6 @@ impl RobotDriver for M20Link {
     /// lock drops every cmd_vel after it.
     fn locks_policy_mode(&self) -> bool {
         true
-    }
-
-    /// `2/24`, the robot's own docking (`m20::CHARGE`), from about 1 m in front of the dock
-    fn start_charge(&self) -> Result<String, String> {
-        self.send_charge();
-        Ok("Charge command sent; follow charge_status".into())
     }
 }
 

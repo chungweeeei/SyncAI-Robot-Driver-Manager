@@ -52,11 +52,4 @@ pub trait RobotDriver: Send + Sync {
     fn set_speed_scale(&self, _gains: VelocityGains) -> bool {
         false
     }
-
-    /// `start_charge`: the robot's own docking, started from where it stands. `Ok` is the
-    /// response's message (the command went out; whether it docks is the robot's to report),
-    /// `Err` a refusal with nothing sent. The default is a robot with no docking of its own.
-    fn start_charge(&self) -> Result<String, String> {
-        Err("Autonomous charging is not supported on this robot".into())
-    }
 }
