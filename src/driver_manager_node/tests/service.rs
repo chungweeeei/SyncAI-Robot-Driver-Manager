@@ -74,6 +74,34 @@ impl RobotDriver for Recorder {
         }
         self.has_controller_lock
     }
+
+    // Only the M20-shaped recorder docks itself; the G23-shaped one keeps the trait's refusal
+    fn start_charge(&self) -> Result<String, String> {
+        if !self.locks_policy_mode {
+            return NoDocking.start_charge();
+        }
+        self.record("charge".into());
+        Ok("Charge command sent".into())
+    }
+}
+
+/// The trait's defaults wherever there is one: a robot with no docking of its own
+struct NoDocking;
+
+impl RobotDriver for NoDocking {
+    fn set_velocity(&self, _vx: f64, _vy: f64, _wz: f64) {}
+
+    fn send_motion_key(&self, _key: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn set_policy_mode(&self, _mode: u8) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    fn locks_policy_mode(&self) -> bool {
+        false
+    }
 }
 
 #[test]
@@ -229,5 +257,36 @@ fn set_safety_lock_works_on_a_robot_without_a_controller_lock_and_sends_it_nothi
     assert_eq!(resp.message, "Safety lock released.");
     assert!(!safety.is_engaged());
     // Neither engaging nor releasing asked anything of the driver
+    assert!(driver.take().is_empty());
+}
+
+#[test]
+fn start_charge_is_sent_when_unlocked_and_held_back_by_the_lock() {
+    let driver = Recorder::like_the_m20();
+    let safety = SafetyLock::default();
+
+    let resp = start_charge(&driver, &safety);
+    assert!(resp.success);
+    assert_eq!(resp.message, "Charge command sent");
+    assert_eq!(driver.take(), ["charge"]);
+
+    safety.engage();
+    let resp = start_charge(&driver, &safety);
+    assert!(!resp.success);
+    assert_eq!(resp.message, "LOCKED");
+    assert!(driver.take().is_empty());
+}
+
+#[test]
+fn start_charge_on_a_robot_without_docking_is_refused_and_sends_nothing() {
+    let driver = Recorder::default();
+    let safety = SafetyLock::default();
+
+    let resp = start_charge(&driver, &safety);
+    assert!(!resp.success);
+    assert_eq!(
+        resp.message,
+        "Autonomous charging is not supported on this robot"
+    );
     assert!(driver.take().is_empty());
 }

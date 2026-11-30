@@ -13,9 +13,10 @@
 //! {"PatrolDevice":{"Type":<u32>,"Command":<u32>,"Time":"YYYY-MM-DD HH:MM:SS","Items":{...}}}
 //! ```
 //!
-//! Only what stand / lie down / stop / move / switch gait needs is here: heartbeat (100/100),
-//! usage mode (1101/5), motion state (2/22), the axis command (2/21) and the gait switch (2/23),
-//! plus reading `MotionState` and `Gait` back out of the robot's basic status report (1002/6).
+//! Only what stand / lie down / stop / move / switch gait / charge needs is here: heartbeat
+//! (100/100), usage mode (1101/5), motion state (2/22), the axis command (2/21), the gait switch
+//! (2/23) and autonomous charging (2/24), plus reading `MotionState`, `Gait` and `Charge` back out
+//! of the robot's basic status report (1002/6).
 //! The JSON is written by hand: every body is a fixed shape of numbers, which keeps the package
 //! free of a serde dependency.
 
@@ -34,6 +35,12 @@ pub const AXIS: (u32, u32) = (2, 21);
 /// back; the (Type, Command) and `GaitParam` values are the manual's, as an earlier in-house M20
 /// bridge (`robot_bridge`'s `send_gait_switch`) sent them.
 pub const GAIT: (u32, u32) = (2, 23);
+/// Autonomous charging: the robot finds the dock's reflector posts and walks onto it by itself,
+/// from about 1 m in front of the dock, facing it. Not in either manual's command sections: only
+/// V0.0.4-0's Appendix 1 sends it ("an autonomous charging command", empty Items), and V0.0.9-0
+/// dropped that example. Unverified on a robot: which usage mode it needs, whether a second one
+/// leaves the dock.
+pub const CHARGE: (u32, u32) = (2, 24);
 
 /// `Mode` of the usage-mode switch: axis commands are honoured only in Regular mode (0);
 /// Navigation mode (1) hands the robot to the vendor's own navigation, Assist (2) to its
@@ -104,6 +111,19 @@ pub fn motion_state_name(state: i64) -> &'static str {
     }
 }
 
+/// A human name for a reported `Charge` (manual 1.3.1.1), for the log
+pub fn charge_name(charge: i64) -> &'static str {
+    match charge {
+        0 => "idle",
+        1 => "entering dock",
+        2 => "charging",
+        3 => "exiting dock",
+        4 => "error",
+        5 => "on the dock, not charging",
+        _ => "unknown",
+    }
+}
+
 /// cmd_vel [m/s or rad/s] -> the axis command's ratio of the robot's maximum speed.
 ///
 /// The axis command takes no unit: each value in [-1, 1] is a fraction of the gait's maximum
@@ -117,6 +137,11 @@ pub fn velocity_ratio(value: f64, max: f64) -> f64 {
 }
 
 pub fn heartbeat_items() -> String {
+    "{}".into()
+}
+
+/// The charge command's Items: none, as the manual's sample sends it
+pub fn charge_items() -> String {
     "{}".into()
 }
 
@@ -196,6 +221,14 @@ pub fn reported_motion_state(asdu: &str) -> Option<i64> {
 /// `BasicStatus.Gait` out of a basic status report (1002/6), numbered as `gait_name` reads it
 pub fn reported_gait(asdu: &str) -> Option<i64> {
     reported_integer(asdu, "Gait")
+}
+
+/// `BasicStatus.Charge` out of a basic status report (1002/6): 0 idle, 1 entering the dock,
+/// 2 charging, 3 exiting the dock, 4 error, 5 on the dock but not charging (`charge_name`). The
+/// device report's per-pack flags are `chargeLeft` / `chargeRight`, which this exact, quoted key
+/// does not match.
+pub fn reported_charge(asdu: &str) -> Option<i64> {
+    reported_integer(asdu, "Charge")
 }
 
 /// The bare integer after the first `"<key>":` in `asdu`

@@ -14,6 +14,7 @@ fn loopback(cmd_timeout: Duration) -> (M20Link, UdpSocket) {
             cmd_timeout,
         },
         Arc::default(),
+        None,
         Logger::default(),
     )
     .unwrap();
@@ -144,4 +145,30 @@ fn driver_answers_the_keys_and_modes_it_has_a_meaning_for_and_refuses_the_rest()
     let known = [m20::HEARTBEAT, m20::AXIS, m20::MOTION_STATE, m20::GAIT];
     let accounted: usize = known.iter().map(|kind| count(&got, *kind)).sum();
     assert_eq!(accounted, got.len(), "got {got:?}");
+}
+
+#[test]
+fn charge_sends_zero_then_the_charge_command_and_drops_the_axis_command() {
+    let (link, robot) = loopback(Duration::from_secs(5));
+    collect(&robot, Duration::from_millis(200));
+    link.set_velocity(1.0, 0.0, 0.0);
+    collect(&robot, Duration::from_millis(100));
+
+    assert!(RobotDriver::start_charge(&link).is_ok());
+    let asdus = collect(&robot, Duration::from_millis(300));
+
+    assert_eq!(count(&asdus, m20::CHARGE), 1);
+    let charge = asdus
+        .iter()
+        .position(|a| a.contains("\"Command\":24,"))
+        .unwrap();
+    assert!(asdus[charge].contains("\"Items\":{}"));
+    // The last axis command before it is a zero, and none follows (the cmd_vel was dropped)
+    let axis_tag = "\"Type\":2,\"Command\":21,";
+    let before = asdus[..charge]
+        .iter()
+        .rfind(|a| a.contains(axis_tag))
+        .unwrap();
+    assert!(before.contains("\"X\":0.0000"));
+    assert!(!asdus[charge + 1..].iter().any(|a| a.contains(axis_tag)));
 }

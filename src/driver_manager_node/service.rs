@@ -1,5 +1,7 @@
 use rclrs::*;
-use ros_env::std_srvs::srv::{SetBool, SetBool_Request, SetBool_Response};
+use ros_env::std_srvs::srv::{
+    SetBool, SetBool_Request, SetBool_Response, Trigger, Trigger_Request, Trigger_Response,
+};
 use ros_env::syncai_common::srv::{
     SetMotionKey, SetMotionKey_Request, SetMotionKey_Response, SetPolicyMode,
     SetPolicyMode_Request, SetPolicyMode_Response, SetSpeedScale, SetSpeedScale_Request,
@@ -10,7 +12,7 @@ use std::sync::Arc;
 use super::driver::{ESTOP_KEY, RobotDriver, VelocityGains};
 use super::safety::SafetyLock;
 
-/// The four services share one worker: they run one at a time, but on a different thread from
+/// The services share one worker: they run one at a time, but on a different thread from
 /// the cmd_vel worker, so a service and a cmd_vel can run concurrently.
 ///
 /// Nothing here knows which robot it serves. What a call sends, and whether the robot has a
@@ -22,6 +24,7 @@ pub struct Services {
     _set_motion_key: WorkerService<SetMotionKey, ServiceContext>,
     _set_speed_scale: WorkerService<SetSpeedScale, ServiceContext>,
     _set_safety_lock: WorkerService<SetBool, ServiceContext>,
+    _start_charge: WorkerService<Trigger, ServiceContext>,
 }
 
 /// Payload of the services worker; every callback receives `&mut ServiceContext`.
@@ -72,6 +75,12 @@ impl Services {
                     set_safety_lock(&*ctx.driver, &ctx.safety, &ctx.logger, req.data)
                 },
             )?,
+            _start_charge: worker.create_service::<Trigger, _>(
+                "start_charge",
+                |ctx: &mut ServiceContext, _req: Trigger_Request| {
+                    start_charge(&*ctx.driver, &ctx.safety)
+                },
+            )?,
             _worker: worker,
         })
     }
@@ -116,6 +125,23 @@ fn set_motion_key(
         Ok(()) => response(true, "Motion key sent".into()),
         Err(refusal) => response(false, refusal),
     }
+}
+
+/// The robot walks itself onto the dock, so the safety lock holds it back like a motion key.
+/// Answers once the command is sent: docking takes seconds, and its progress and outcome are the
+/// robot's to report (on an M20, `charge_status`).
+fn start_charge(driver: &dyn RobotDriver, safety: &SafetyLock) -> Trigger_Response {
+    if safety.is_engaged() {
+        return Trigger_Response {
+            success: false,
+            message: "LOCKED".into(),
+        };
+    }
+    let (success, message) = match driver.start_charge() {
+        Ok(message) => (true, message),
+        Err(message) => (false, message),
+    };
+    Trigger_Response { success, message }
 }
 
 /// `true` engages the lock, `false` releases it. The lock is this node's, so it works the same

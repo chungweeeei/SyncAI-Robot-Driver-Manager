@@ -9,7 +9,8 @@ When behaviour is in doubt, the C++ version is authoritative. Deliberate excepti
 `safety_locked` topic, `set_safety_lock` (`std_srvs/SetBool`), which replaces `reset_safety`, and
 the sensor monitor (subscriptions to the lidar cloud / IMU named by `monitor_lidar_topic` /
 `monitor_imu_topic` and to `image_raw/compressed`, a status table on stdout, nine `monitor_*`
-parameters) — it adds readers only, no published interface.
+parameters) — it adds readers only, no published interface — and the M20's charging, `start_charge`
+(`std_srvs/Trigger`) and the latched `charge_status` (`std_msgs/UInt8`).
 
 **The repo root is the package itself** (`package.xml` and `Cargo.toml` are at the root); the
 Workspace pulls it into `src/syncai_driver_manager` with vcstool (replacing the C++ version).
@@ -61,7 +62,7 @@ docker exec syncai-ros2-rust bash -lc 'cd /workspace/src/syncai_driver_manager &
 ## Architecture (`src/driver_manager_node/`)
 
 `robot_protocol` picks one robot at startup, and everything above the robot is the same for both:
-cmd_vel and the four services hold an `Arc<dyn RobotDriver>` and never match on the robot. **A
+cmd_vel and the services hold an `Arc<dyn RobotDriver>` and never match on the robot. **A
 robot-specific behaviour goes in that robot's directory, behind the trait; `service.rs` and
 `subscriber.rs` stay robot-agnostic.** A third robot is a new directory with an `open()` and one
 arm in `mod.rs`.
@@ -69,8 +70,8 @@ arm in `mod.rs`.
 | File | Responsibility |
 | --- | --- |
 | `mod.rs` | Wiring: `robot_protocol` → that robot's `open()` (its driver + what it keeps alive) → workers / services / monitor. The only match on the robot |
-| `driver.rs` | `trait RobotDriver` (cmd_vel, motion key, policy mode, speed scale, safety-lock support / reset), `VelocityGains`, `ESTOP_KEY` |
-| `service.rs` / `subscriber.rs` | The four services and cmd_vel. The safety lock's gating and the responses' wording are here; what is sent, and a refusal's message, are the driver's |
+| `driver.rs` | `trait RobotDriver` (cmd_vel, motion key, policy mode, speed scale, safety-lock support / reset, charging), `VelocityGains`, `ESTOP_KEY` |
+| `service.rs` / `subscriber.rs` | The services and cmd_vel. The safety lock's gating and the responses' wording are here; what is sent, and a refusal's message, are the driver's |
 | `safety.rs` | `SafetyLock` (no automatic trigger; `set_safety_lock` engages / releases it) and its latched `safety_locked` topic |
 | `battery.rs` | `Battery` / `ChargeState`, and the one `battery_state` publisher and message both robots go through |
 | `parameters.rs` | `RobotProtocol` (declared first), `MonitorParameters`, and the declare helpers each robot's set uses |
@@ -84,7 +85,7 @@ arm in `mod.rs`.
 | `g23/parameters.rs` | `G23Parameters` (UDP endpoints, read-only), `VelocityScale` (`MandatoryParameter`, >= 0) |
 | `m20/mod.rs` | `open()`: the link (the driver) + the battery forwarder |
 | `m20/protocol.rs` | **Pure** Lynx M20 functions (16-byte header + JSON, key → `MotionParam`, policy mode → `GaitParam`, cmd_vel → axis ratio); unit tested |
-| `m20/link.rs` | `M20Link` (implements `RobotDriver`): one UDP socket, a send thread (2 Hz heartbeat, 20 Hz axis command with a cmd_vel timeout) and a receive thread (logs `MotionState` and `Gait`) |
+| `m20/link.rs` | `M20Link` (implements `RobotDriver`): one UDP socket, a send thread (2 Hz heartbeat, 20 Hz axis command with a cmd_vel timeout) and a receive thread (logs `MotionState`, `Gait` and `Charge`; publishes `Charge` on `charge_status`) |
 | `m20/battery.rs` | **Pure**: the M20's `/BATTERY_DATA` packs combined into one `Battery`; unit tested |
 | `m20/battery_forwarder.rs` | Subscribes `battery_topic` (`drdds/msg/BatteryData`) on its own Worker and publishes `battery_state` |
 | `m20/parameters.rs` | `M20Parameters` (read-only) |
@@ -108,7 +109,10 @@ its driver).
 **The M20** (`robot_protocol: m20`) answers the G23's own calls where it has a meaning for them:
 motion keys "0" / "2" / "4" (ESTOP = `2/22 MotionParam 2`, Soft Emergency Stop; like the G23's,
 the link stays up), `set_policy_mode` 0 / 1 (the Basic / Stair gait, `2/23 GaitParam` 0x1001 /
-0x1003) and `cmd_vel`. Every other key and mode, and `set_speed_scale`, answer `success: false`.
+0x1003) and `cmd_vel`, and has one call the G23 lacks: `start_charge` (`std_srvs/Trigger`,
+autonomous charging `2/24`, a `RobotDriver` method whose default refuses), followed on the
+latched `charge_status` (`std_msgs/UInt8`, the basic status report's `Charge`, published by the
+link's receive thread). Every other key and mode, and `set_speed_scale`, answer `success: false`.
 `set_safety_lock` works as on the G23, because the lock is this node's: it sends the M20 nothing
 (there is no M20 counterpart of `RESET_SAFETY`), and on an M20 it also holds `set_policy_mode`
 back, a gait switch being a change in how the robot moves. Its motion host is `10.21.31.103:30000` on its

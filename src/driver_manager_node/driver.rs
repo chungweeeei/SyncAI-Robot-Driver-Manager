@@ -1,6 +1,6 @@
 //! What the ROS interface asks of a robot, whichever robot it is.
 //!
-//! cmd_vel and the four services (`subscriber.rs`, `service.rs`) hold an `Arc<dyn RobotDriver>`
+//! cmd_vel and the services (`subscriber.rs`, `service.rs`) hold an `Arc<dyn RobotDriver>`
 //! and never learn which robot is behind it: the safety lock (this node's, the same on every
 //! robot), the service responses and their wording are theirs, and what goes on the wire is the
 //! driver's. `g23/` and `m20/` each
@@ -51,5 +51,12 @@ pub trait RobotDriver: Send + Sync {
     /// `set_speed_scale`; false when any gain was refused, or the robot has none to set
     fn set_speed_scale(&self, _gains: VelocityGains) -> bool {
         false
+    }
+
+    /// `start_charge`: the robot's own docking, started from where it stands. `Ok` is the
+    /// response's message (the command went out; whether it docks is the robot's to report),
+    /// `Err` a refusal with nothing sent. The default is a robot with no docking of its own.
+    fn start_charge(&self) -> Result<String, String> {
+        Err("Autonomous charging is not supported on this robot".into())
     }
 }

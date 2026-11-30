@@ -6,6 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rclrs::*;
+use ros_env::std_msgs::msg::UInt8;
 
 use super::super::LOG_THROTTLE;
 use super::super::concurrency::{BackgroundThread, lock};
@@ -45,8 +46,9 @@ pub struct M20Config {
 ///   not have: the manual does not say what the M20 does when axis commands stop, so a publisher
 ///   that dies mid-motion must not leave it walking.
 /// * `m20_recv`: counts every datagram for the monitor's telemetry row and logs each change of
-///   `MotionState` and `Gait` in the basic status report, so a stand, a lie-down or a gait
-///   switch can be checked in the pane. Nothing is published.
+///   `MotionState`, `Gait` and `Charge` in the basic status report, so a stand, a lie-down, a
+///   gait switch or a docking can be checked in the pane. `Charge` is also published, on each
+///   change, on `charge_status`.
 ///
 /// Motion-state commands (stand / lie down / ESTOP) and gait switches are sent from the
 /// caller's thread, once: like the G23's motion keys, there is no acknowledgement and no retry.
@@ -63,6 +65,8 @@ struct Shared {
     next_id: AtomicU16,
     axis: Mutex<AxisState>,
     health: Arc<SensorHealth>,
+    /// `charge_status`; None in tests
+    charge_status: Option<Publisher<UInt8>>,
     logger: Logger,
 }
 
@@ -85,7 +89,12 @@ struct Velocity {
 }
 
 impl M20Link {
-    pub fn open(config: M20Config, health: Arc<SensorHealth>, logger: Logger) -> io::Result<Self> {
+    pub fn open(
+        config: M20Config,
+        health: Arc<SensorHealth>,
+        charge_status: Option<Publisher<UInt8>>,
+        logger: Logger,
+    ) -> io::Result<Self> {
         let socket = udp::connect(config.target)?;
         socket.set_read_timeout(Some(RECV_TIMEOUT))?;
         let recv_socket = socket.try_clone()?;
@@ -96,6 +105,7 @@ impl M20Link {
             next_id: AtomicU16::new(0),
             axis: Mutex::new(AxisState::default()),
             health,
+            charge_status,
             logger,
         });
 
@@ -146,6 +156,16 @@ impl M20Link {
     pub fn set_gait(&self, param: i32) {
         self.shared.send(m20::GAIT, &m20::gait_items(param));
     }
+
+    /// Sends the autonomous-charging command once. The axis command and its trailing stops are
+    /// dropped and one zero sent first, as for a stand: the robot drives itself onto the dock and
+    /// must not still be walking a stale cmd_vel. A cmd_vel after it is forwarded again, and would
+    /// fight the docking: not sending one meanwhile is the caller's.
+    pub fn send_charge(&self) {
+        *self.shared.axis() = AxisState::default();
+        self.shared.send(m20::AXIS, &m20::axis_items(0.0, 0.0, 0.0));
+        self.shared.send(m20::CHARGE, &m20::charge_items());
+    }
 }
 
 /// The M20 behind the ROS interface. It answers the G23's own keys and modes where it has a
@@ -192,6 +212,12 @@ impl RobotDriver for M20Link {
     fn locks_policy_mode(&self) -> bool {
         true
     }
+
+    /// `2/24`, the robot's own docking (`m20::CHARGE`), from about 1 m in front of the dock
+    fn start_charge(&self) -> Result<String, String> {
+        self.send_charge();
+        Ok("Charge command sent; follow charge_status".into())
+    }
 }
 
 impl Shared {
@@ -218,6 +244,24 @@ impl Shared {
                 "[M20] send {kind:?} to {} failed: {e}",
                 self.config.target,
             );
+        }
+    }
+
+    /// Latched, so a reader that starts mid-docking gets the current phase. A value that does not
+    /// fit a u8 is not one the manual defines; it is logged above and not published.
+    fn publish_charge(&self, charge: i64) {
+        let Some(publisher) = &self.charge_status else {
+            return;
+        };
+        let Ok(data) = u8::try_from(charge) else {
+            log_warn!(
+                &self.logger,
+                "[M20] Charge {charge} is not a u8; not published"
+            );
+            return;
+        };
+        if let Err(e) = publisher.publish(UInt8 { data }) {
+            log_error!(&self.logger, "[M20] publish charge_status failed: {e}");
         }
     }
 
@@ -270,6 +314,7 @@ impl Shared {
         let mut buf = [0u8; 65_535];
         let mut last_state: Option<i64> = None;
         let mut last_gait: Option<i64> = None;
+        let mut last_charge: Option<i64> = None;
 
         while running.load(Ordering::Relaxed) {
             let n = match socket.recv(&mut buf) {
@@ -308,6 +353,17 @@ impl Shared {
                 if last_gait != Some(gait) {
                     log_info!(&self.logger, "[M20] Gait {gait} ({})", m20::gait_name(gait));
                     last_gait = Some(gait);
+                }
+            }
+            if let Some(charge) = m20::reported_charge(asdu) {
+                if last_charge != Some(charge) {
+                    log_info!(
+                        &self.logger,
+                        "[M20] Charge {charge} ({})",
+                        m20::charge_name(charge),
+                    );
+                    self.publish_charge(charge);
+                    last_charge = Some(charge);
                 }
             }
         }
