@@ -189,7 +189,7 @@ C++ README is authoritative.
 
 | Direction | Interface |
 | --- | --- |
-| Publishes | `imu` (`syncai_common/IMUState`, SensorData), `motor_states` (`syncai_common/MotorStates`, SensorData), `motor_states_low_rate` (the same messages thinned to 20 Hz, SensorData; what `syncai_robot_state` and the backend subscribe — `motor_states` stays at the telemetry rate, ~200 Hz), `battery_state` (`sensor_msgs/BatteryState`, reliable depth 10), `mode` (`std_msgs/Int32MultiArray`, reliable depth 10), `safety_locked` (`std_msgs/Bool`, reliable + transient local depth 1; published at startup and whenever the safety lock changes; **Rust-only addition**, not in the C++ version) |
+| Publishes | `imu` (`syncai_common/IMUState`, SensorData), `motor_states` (`syncai_common/MotorStates`, SensorData), `motor_states_low_rate` (the same messages thinned to 20 Hz, SensorData; what `syncai_robot_state` and the backend subscribe — `motor_states` stays at the telemetry rate, ~200 Hz), `battery_state` (`sensor_msgs/BatteryState`, reliable depth 10), `mode` (`std_msgs/Int32MultiArray`, reliable depth 10), `safety_locked` (`std_msgs/Bool`, reliable + transient local depth 1; published at startup and whenever the safety lock changes; **Rust-only addition**, not in the C++ version), M20 only: `charge_status` (`std_msgs/UInt8`, reliable + transient local depth 1; see "Driving a Lynx M20") |
 | Subscribes | `cmd_vel` (`geometry_msgs/Twist`) → `AXES vx vy wz`; dropped (nothing sent) while the safety lock is engaged. For the sensor monitor only (**Rust-only addition**, counted, never used): `monitor_lidar_topic` (default `livox/lidar`, `livox_ros_driver2/CustomMsg` or `sensor_msgs/PointCloud2` by `monitor_lidar_type`), `monitor_imu_topic` (default `livox/imu`, `sensor_msgs/Imu`), `image_raw/compressed` (`sensor_msgs/CompressedImage`), all best-effort |
 | Services | `set_motion_key`, `set_policy_mode`, `set_speed_scale`, `set_safety_lock` (`std_srvs/SetBool`: `true` engages the safety lock without sending any command, `false` releases it **and, on a G23, always sends `RESET_SAFETY`**, which clears the controller's own lock (an M20 has none and is sent nothing); **replaces the C++ version's `reset_safety`** (`std_srvs/Trigger`), so callers of `reset_safety` must switch) |
 | Parameters | `robot_protocol` (`g23` / `m20`, read-only, declared first: only that robot's own parameters are declared). G23 only: `telemetry_recv_ip/port`, `command_target_ip/port` (read-only), `scale_fwd` / `scale_back` / `scale_left` / `scale_right` / `scale_turn_l` / `scale_turn_r` (>= 0, changeable at runtime with `ros2 param set` or `set_speed_scale`; never written back to the YAML). M20 only: `motion_host_ip/port`, `max_vx` / `max_vy` / `max_wz`, `cmd_timeout`, `battery_topic` (read-only; see "Driving a Lynx M20"). Both: `monitor_report_period` / `monitor_telemetry_timeout` / `monitor_lidar_timeout` / `monitor_imu_timeout` / `monitor_camera_timeout` / `monitor_command_idle` (seconds, read-only; see below), `monitor_lidar_topic` / `monitor_lidar_type` / `monitor_imu_topic` (read-only; see below) |
@@ -243,7 +243,12 @@ robot reports its status only to an address that keeps sending heartbeats, and h
 commands only in Regular mode. The node logs each change of the reported `MotionState` (e.g.
 `[M20] MotionState 1 (stand)`) and `Gait` (`[M20] Gait 4099 (stair)`: robot01 reports the
 `GaitParam` it was sent, 0x1001 / 0x1003, where DEEP Robotics' keyboard script reads 1 / 14, and
-both are named; how a `set_policy_mode` is checked) and counts the robot's datagrams in the monitor's telemetry row;
+both are named; how a `set_policy_mode` is checked) and `Charge` (`[M20] Charge 1 (entering dock)`),
+which it also publishes, on each change, on the latched `charge_status` (`std_msgs/UInt8`: 0 idle,
+1 entering the dock, 2 charging, 3 exiting the dock, 4 error, 5 on the dock but not charging;
+manual 1.3.1.1 — how a docking started on the robot's own DDS service `/CHARGE` is followed; this
+node does not start one: robot01 never answered the UDP `2/24` of an old manual's appendix, and
+while docking it reports `Gait` 0x3001 / 0x3004), and counts the robot's datagrams in the monitor's telemetry row;
 it publishes none of the other G23 topics (`imu`, `motor_states`, `mode`), and opens neither G23
 socket.
 

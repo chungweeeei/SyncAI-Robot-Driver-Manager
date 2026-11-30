@@ -14,6 +14,7 @@ fn loopback(cmd_timeout: Duration) -> (M20Link, UdpSocket) {
             cmd_timeout,
         },
         Arc::default(),
+        None,
         Logger::default(),
     )
     .unwrap();

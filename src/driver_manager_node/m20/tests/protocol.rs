@@ -111,4 +111,15 @@ fn gait_names_include_what_the_robot_reports() {
     assert_eq!(gait_name(0x1001), "basic");
     assert_eq!(gait_name(0x1003), "stair");
     assert_eq!(gait_name(4097), "basic");
+    assert_eq!(gait_name(12289), "docking (0x3001)");
+}
+
+#[test]
+fn charge_is_read_from_a_basic_status_report_and_not_from_the_pack_flags() {
+    let report = r#"{"PatrolDevice":{"Type":1002,"Command":6,"Items":{"BasicStatus":{"MotionState":1,"Gait":1,"Charge":2,"HES":0}}}}"#;
+    assert_eq!(reported_charge(report), Some(2));
+    let device = r#"{"BatteryStatus":{"chargeLeft":true,"chargeRight":false}}"#;
+    assert_eq!(reported_charge(device), None);
+    assert_eq!(charge_name(5), "on the dock, not charging");
+    assert_eq!(charge_name(9), "unknown");
 }

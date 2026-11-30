@@ -15,7 +15,9 @@
 //!
 //! Only what stand / lie down / stop / move / switch gait needs is here: heartbeat (100/100),
 //! usage mode (1101/5), motion state (2/22), the axis command (2/21) and the gait switch (2/23),
-//! plus reading `MotionState` and `Gait` back out of the robot's basic status report (1002/6).
+//! plus reading `MotionState`, `Gait` and `Charge` back out of the robot's basic status report
+//! (1002/6). Docking is started by the robot's own DDS service `/CHARGE`, not over this protocol:
+//! robot01 never answered the 2/24 of an old manual's appendix (2026-11-30).
 //! The JSON is written by hand: every body is a fixed shape of numbers, which keeps the package
 //! free of a serde dependency.
 
@@ -84,6 +86,9 @@ pub fn gait_name(gait: i64) -> &'static str {
         // 1 / 14: both are read, or the log says "unknown" after every switch
         1 | 0x1001 => "basic",
         14 | 0x1003 => "stair",
+        // Not in the manual: what robot01 reported while /CHARGE docked it (2026-11-30)
+        0x3001 => "docking (0x3001)",
+        0x3004 => "docking (0x3004)",
         _ => "unknown",
     }
 }
@@ -100,6 +105,19 @@ pub fn motion_state_name(state: i64) -> &'static str {
         6 => "standard motion",
         8 => "agile motion",
         17 => "RL control (standing)",
+        _ => "unknown",
+    }
+}
+
+/// A human name for a reported `Charge` (manual 1.3.1.1), for the log
+pub fn charge_name(charge: i64) -> &'static str {
+    match charge {
+        0 => "idle",
+        1 => "entering dock",
+        2 => "charging",
+        3 => "exiting dock",
+        4 => "error",
+        5 => "on the dock, not charging",
         _ => "unknown",
     }
 }
@@ -196,6 +214,14 @@ pub fn reported_motion_state(asdu: &str) -> Option<i64> {
 /// `BasicStatus.Gait` out of a basic status report (1002/6), numbered as `gait_name` reads it
 pub fn reported_gait(asdu: &str) -> Option<i64> {
     reported_integer(asdu, "Gait")
+}
+
+/// `BasicStatus.Charge` out of a basic status report (1002/6): 0 idle, 1 entering the dock,
+/// 2 charging, 3 exiting the dock, 4 error, 5 on the dock but not charging (`charge_name`). The
+/// device report's per-pack flags are `chargeLeft` / `chargeRight`, which this exact, quoted key
+/// does not match.
+pub fn reported_charge(asdu: &str) -> Option<i64> {
+    reported_integer(asdu, "Charge")
 }
 
 /// The bare integer after the first `"<key>":` in `asdu`
