@@ -15,8 +15,8 @@
 //!
 //! Only what stand / lie down / stop / move / switch gait needs is here: heartbeat (100/100),
 //! usage mode (1101/5), motion state (2/22), the axis command (2/21) and the gait switch (2/23),
-//! plus reading `MotionState`, `Gait` and `Charge` back out of the robot's basic status report
-//! (1002/6). Docking is started by the robot's own DDS service `/CHARGE`, not over this protocol:
+//! plus reading `MotionState`, `Gait`, `Charge` and `HES` back out of the robot's basic status
+//! report (1002/6) and the fault list out of its abnormal status report (1002/3). Docking is started by the robot's own DDS service `/CHARGE`, not over this protocol:
 //! robot01 never answered the 2/24 of an old manual's appendix (2026-11-30).
 //! The JSON is written by hand: every body is a fixed shape of numbers, which keeps the package
 //! free of a serde dependency.
@@ -222,6 +222,101 @@ pub fn reported_gait(asdu: &str) -> Option<i64> {
 /// does not match.
 pub fn reported_charge(asdu: &str) -> Option<i64> {
     reported_integer(asdu, "Charge")
+}
+
+/// `BasicStatus.HES` out of a basic status report (1002/6): 1 while the hard emergency stop
+/// button is pressed
+pub fn reported_hes(asdu: &str) -> Option<i64> {
+    reported_integer(asdu, "HES")
+}
+
+/// One entry of the abnormal status report: the robot's `errorCode`, and `component`, its bit
+/// mask of the joints or battery packs concerned (manual 1.3.2, note 7)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReportedError {
+    pub code: u32,
+    pub component: u32,
+}
+
+/// The faults in an abnormal status report (1002/3), or None when `asdu` is not one. The robot
+/// sends it at 2 Hz and says "no fault" as one entry with `errorCode` 0 (robot01, 2026-12-01),
+/// which is dropped here: an empty list is a report of no fault. The heartbeat's answer carries
+/// an `ErrorCode` of its own, in another case and outside any `ErrorList`.
+pub fn reported_errors(asdu: &str) -> Option<Vec<ReportedError>> {
+    let list = &asdu[asdu.find("\"ErrorList\"")?..];
+    let list = &list[list.find('[')? + 1..];
+    let list = &list[..list.find(']')?];
+    let errors = list
+        .split('{')
+        .filter_map(|entry| {
+            let code = reported_integer(entry, "errorCode")?;
+            let component = reported_integer(entry, "component").unwrap_or(0);
+            // A number that does not fit is still a fault the robot reported: kept, as a code
+            // no table names
+            Some(ReportedError {
+                code: u32::try_from(code).unwrap_or(u32::MAX),
+                component: u32::try_from(component).unwrap_or(0),
+            })
+        })
+        .filter(|error| error.code != 0)
+        .collect();
+    Some(errors)
+}
+
+/// The manual's name for an `errorCode` (1.3.2), "unknown" for one it does not list
+pub fn error_name(code: u32) -> &'static str {
+    match code {
+        0x8001 => "Motor Temperature Warning",
+        0x8002 => "Motor Over-temperature Protection",
+        0x8003 => "Motor Temperature Critical Shutdown",
+        0x8007 => "Joint Driver Over-temperature",
+        0x8008 => "Driver Undervoltage Protection",
+        0x8009 => "Driver Overvoltage Protection",
+        0x8012 => "Joint Driver Communication Timeout",
+        0x8016 => "No Encoder Value",
+        0x8020 => "Driver Overcurrent Protection",
+        0x8021 => "Temperature Sensor Disconnected",
+        0x8022 => "Joint Angle Limit Exceeded",
+        0x8024 => "Joint Data is NaN",
+        0x8025 => "Joint Data Update Error",
+        0x8027 => "Body Attitude Error",
+        0x8028 => "Driver Status Error",
+        0x8029 => "Motion Attitude Error",
+        0x8030 => "Joint Driver Over-temperature Warning",
+        0x8102 => "Low Battery Warning",
+        0x8103 => "Protected Battery Level",
+        0x8106 => "Battery Output Minimum Voltage Protection",
+        0x8107 => "Battery Discharge Over-temperature Protection",
+        0x8108 => "Battery Cell Undervoltage Protection",
+        0x8112 => "Battery Discharge Low-temperature Protection",
+        0x8115 => "Battery Charging Over-temperature Protection",
+        0x8116 => "Battery Charge Low-temperature Protection",
+        0x8117 => "Battery Cell Overvoltage Protection",
+        0x8118 => "Battery Pack Overvoltage Protection",
+        0x8119 => "Battery Pack Undervoltage Protection",
+        0x8120 => "Battery Charging Overcurrent Protection",
+        0x8121 => "Battery Discharge Overcurrent Protection",
+        0x8122 => "Short Circuit Protection",
+        0x8123 => "Battery Front-end Detection IC Error",
+        0x8124 => "Battery Software MOS Lock",
+        0x8125 => "Battery Discharge Over-temperature Warning",
+        0x8126 => "Battery Discharge Low-temperature Warning",
+        0x8127 => "Battery Charging Over-temperature Warning",
+        0x8128 => "Battery Charging Low-temperature Warning",
+        0x8129 => "Battery Output Minimum Voltage Warning",
+        0x8201 => "CPU Usage Overload Warning",
+        0x8202 => "CPU Temperature Overheat Warning",
+        0x8211 => "CPU Usage Overload Protection",
+        0x8212 => "CPU Temperature Overheat Protection",
+        _ => "unknown",
+    }
+}
+
+/// Whether the robot only warns about `code`. Everything else, a code the manual does not
+/// list included, is read as the robot protecting itself: an unknown fault must not pass as
+/// harmless.
+pub fn error_is_warning(code: u32) -> bool {
+    error_name(code).ends_with("Warning")
 }
 
 /// The bare integer after the first `"<key>":` in `asdu`

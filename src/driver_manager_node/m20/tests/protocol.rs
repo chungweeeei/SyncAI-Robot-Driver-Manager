@@ -123,3 +123,68 @@ fn charge_is_read_from_a_basic_status_report_and_not_from_the_pack_flags() {
     assert_eq!(charge_name(5), "on the dock, not charging");
     assert_eq!(charge_name(9), "unknown");
 }
+
+// robot01's own reports, 2026-12-01
+const BASIC_STATUS: &str = r#"{"PatrolDevice":{"Type":1002,"Command":6,"Time":"2026-12-01 13:45:15.119","Items":{"BasicStatus":{"MotionState":4,"Gait":12292,"Charge":1,"HES":0,"ControlUsageMode":1,"Direction":0,"OOA":0,"PowerManagement":0,"Sleep":0,"Version":"PRO","StatusCode":0}}}}"#;
+const NO_FAULT: &str = r#"{"PatrolDevice":{"Type":1002,"Command":3,"Time":"2026-12-01 13:45:15.307","Items":{"ErrorList":[{"errorCode":0,"component":0}]}}}"#;
+const HEARTBEAT_ANSWER: &str = r#"{"PatrolDevice":{"Items":{"ErrorCode":0},"Type":100,"Command":100,"Time":"2026-12-01 13:45:15.340"}}"#;
+
+#[test]
+fn hes_is_read_from_a_basic_status_report() {
+    assert_eq!(reported_hes(BASIC_STATUS), Some(0));
+    assert_eq!(
+        reported_hes(&BASIC_STATUS.replace("\"HES\":0", "\"HES\":1")),
+        Some(1)
+    );
+    assert_eq!(reported_hes(NO_FAULT), None);
+}
+
+#[test]
+fn the_robots_no_fault_entry_is_an_empty_list() {
+    assert_eq!(reported_errors(NO_FAULT), Some(vec![]));
+}
+
+#[test]
+fn every_fault_of_an_abnormal_status_report_is_read() {
+    let report = r#"{"PatrolDevice":{"Type":1002,"Command":3,"Items":{"ErrorList":[
+        {"errorCode":32770,"component":33},{"errorCode": 33297, "component": 0}]}}}"#;
+    assert_eq!(
+        reported_errors(report),
+        Some(vec![
+            ReportedError {
+                code: 0x8002,
+                component: 0x21
+            },
+            ReportedError {
+                code: 0x8211,
+                component: 0
+            },
+        ])
+    );
+    assert_eq!(
+        reported_errors(r#"{"Items":{"ErrorList":[]}}"#),
+        Some(vec![])
+    );
+}
+
+#[test]
+fn other_reports_are_not_a_fault_list() {
+    assert_eq!(reported_errors(BASIC_STATUS), None);
+    assert_eq!(reported_errors(HEARTBEAT_ANSWER), None);
+    // Cut off mid-list: not a report of no fault
+    assert_eq!(
+        reported_errors(r#"{"Items":{"ErrorList":[{"errorCode":32770"#),
+        None
+    );
+}
+
+#[test]
+fn only_a_code_named_a_warning_is_one() {
+    assert_eq!(error_name(0x8211), "CPU Usage Overload Protection");
+    assert!(!error_is_warning(0x8211));
+    assert!(error_is_warning(0x8201));
+    assert!(error_is_warning(0x8102));
+    assert!(!error_is_warning(0x8027));
+    assert_eq!(error_name(0x9999), "unknown");
+    assert!(!error_is_warning(0x9999));
+}

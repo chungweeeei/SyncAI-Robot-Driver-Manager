@@ -6,6 +6,7 @@ pub mod battery_forwarder;
 pub mod link;
 pub mod parameters;
 pub mod protocol;
+pub mod status;
 
 use std::error::Error;
 use std::sync::Arc;
@@ -14,11 +15,11 @@ use rclrs::*;
 
 use super::health::SensorHealth;
 use battery_forwarder::M20BatteryForwarder;
-use link::M20Link;
+use link::{DriverStatusOutput, M20Link};
 use parameters::M20Parameters;
 
 /// What an M20 keeps alive besides its link: the battery forwarder (the link's own receive thread
-/// publishes `charge_status`) and its parameters, which are undeclared when dropped.
+/// publishes `charge_status` and `driver_status`) and its parameters, which are undeclared when dropped.
 pub struct Background {
     _battery: M20BatteryForwarder,
     _parameters: M20Parameters,
@@ -36,10 +37,18 @@ pub fn open(
     // transient local depth 1: a reader that starts mid-docking still gets the current phase.
     let charge_status =
         node.create_publisher("charge_status".keep_last(1).reliable().transient_local())?;
+    // What the robot says of its own health, for syncai_robot_state; the same latched QoS,
+    // which that reader mirrors
+    let driver_status = DriverStatusOutput {
+        publisher: node
+            .create_publisher("driver_status".keep_last(1).reliable().transient_local())?,
+        clock: node.get_clock(),
+    };
     let link = M20Link::open(
         config,
         Arc::clone(health),
         Some(charge_status),
+        Some(driver_status),
         node.logger().clone(),
     )
     .map_err(|e| format!("failed to open the M20 link: {e}"))?;

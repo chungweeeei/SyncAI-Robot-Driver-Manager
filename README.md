@@ -189,7 +189,7 @@ C++ README is authoritative.
 
 | Direction | Interface |
 | --- | --- |
-| Publishes | `imu` (`syncai_common/IMUState`, SensorData), `motor_states` (`syncai_common/MotorStates`, SensorData), `motor_states_low_rate` (the same messages thinned to 20 Hz, SensorData; what `syncai_robot_state` and the backend subscribe — `motor_states` stays at the telemetry rate, ~200 Hz), `battery_state` (`sensor_msgs/BatteryState`, reliable depth 10), `mode` (`std_msgs/Int32MultiArray`, reliable depth 10), `safety_locked` (`std_msgs/Bool`, reliable + transient local depth 1; published at startup and whenever the safety lock changes; **Rust-only addition**, not in the C++ version), M20 only: `charge_status` (`std_msgs/UInt8`, reliable + transient local depth 1; see "Driving a Lynx M20") |
+| Publishes | `imu` (`syncai_common/IMUState`, SensorData), `motor_states` (`syncai_common/MotorStates`, SensorData), `motor_states_low_rate` (the same messages thinned to 20 Hz, SensorData; what `syncai_robot_state` and the backend subscribe — `motor_states` stays at the telemetry rate, ~200 Hz), `battery_state` (`sensor_msgs/BatteryState`, reliable depth 10), `mode` (`std_msgs/Int32MultiArray`, reliable depth 10), `safety_locked` (`std_msgs/Bool`, reliable + transient local depth 1; published at startup and whenever the safety lock changes; **Rust-only addition**, not in the C++ version), M20 only: `charge_status` (`std_msgs/UInt8`, reliable + transient local depth 1; see "Driving a Lynx M20") and `driver_status` (`syncai_common/DriverStatus`, the same QoS; "What the M20 says of its own health") |
 | Subscribes | `cmd_vel` (`geometry_msgs/Twist`) → `AXES vx vy wz`; dropped (nothing sent) while the safety lock is engaged. For the sensor monitor only (**Rust-only addition**, counted, never used): `monitor_lidar_topic` (default `livox/lidar`, `livox_ros_driver2/CustomMsg` or `sensor_msgs/PointCloud2` by `monitor_lidar_type`), `monitor_imu_topic` (default `livox/imu`, `sensor_msgs/Imu`), `image_raw/compressed` (`sensor_msgs/CompressedImage`), all best-effort |
 | Services | `set_motion_key`, `set_policy_mode`, `set_speed_scale`, `set_safety_lock` (`std_srvs/SetBool`: `true` engages the safety lock without sending any command, `false` releases it **and, on a G23, always sends `RESET_SAFETY`**, which clears the controller's own lock (an M20 has none and is sent nothing); **replaces the C++ version's `reset_safety`** (`std_srvs/Trigger`), so callers of `reset_safety` must switch) |
 | Parameters | `robot_protocol` (`g23` / `m20`, read-only, declared first: only that robot's own parameters are declared). G23 only: `telemetry_recv_ip/port`, `command_target_ip/port` (read-only), `scale_fwd` / `scale_back` / `scale_left` / `scale_right` / `scale_turn_l` / `scale_turn_r` (>= 0, changeable at runtime with `ros2 param set` or `set_speed_scale`; never written back to the YAML). M20 only: `motion_host_ip/port`, `max_vx` / `max_vy` / `max_wz`, `cmd_timeout`, `battery_topic` (read-only; see "Driving a Lynx M20"). Both: `monitor_report_period` / `monitor_telemetry_timeout` / `monitor_lidar_timeout` / `monitor_imu_timeout` / `monitor_camera_timeout` / `monitor_command_idle` (seconds, read-only; see below), `monitor_lidar_topic` / `monitor_lidar_type` / `monitor_imu_topic` (read-only; see below) |
@@ -280,6 +280,29 @@ UTC, not local time, for want of a time zone database in std.
 
 Testing without the robot: `-p robot_protocol:=m20 -p motion_host_ip:=127.0.0.1` and a UDP listener
 on 30000; **never point it at `10.21.31.103` with the robot in reach of people**.
+
+
+### What the M20 says of its own health
+
+The receive thread gathers three things out of the robot's reports and publishes them, on each
+change, on the latched `driver_status` (`syncai_common/DriverStatus`):
+
+| Field | From |
+| --- | --- |
+| `motion_state` / `motion_state_name`, `soft_estop` | `BasicStatus.MotionState` (1002/6); `soft_estop` is state 2 |
+| `hard_estop` | `BasicStatus.HES` (1002/6) |
+| `faults` | the abnormal status report (1002/3), which the robot sends at 2 Hz: each `errorCode` / `component` with the manual's name (1.3.2) and a severity |
+| `link_alive` | false once no report has arrived for 3 s; the other fields then keep the last word heard |
+
+A code the manual names a "Warning" is `WARNING`; every other one, a code the manual does not
+list included, is `PROTECTION`. The robot says "no fault" as one entry with `errorCode` 0
+(robot01, 2026-12-01), read as an empty list.
+
+This node judges nothing and stops nothing on any of it: `syncai_robot_state` latches `ERROR` on
+an emergency stop or a `PROTECTION` fault and shows the code. A soft emergency stop lasts 3 s
+before the robot goes idle by itself (manual 1.2.3), so it is one or two samples here. Each
+fault is also logged when it appears and when it clears (`[M20] fault 0x8211 (CPU Usage Overload
+Protection), component 0x0`).
 
 ### The G23's velocity scales
 
