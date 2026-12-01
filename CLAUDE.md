@@ -11,7 +11,9 @@ the sensor monitor (subscriptions to the lidar cloud / IMU named by `monitor_lid
 `monitor_imu_topic` and to `image_raw/compressed`, a status table on stdout, nine `monitor_*`
 parameters) — it adds readers only, no published interface — and the M20's docking state, the latched
 `charge_status` (`std_msgs/UInt8`; the docking itself is started by the robot's own DDS service
-`/CHARGE`, which the workspace's `StartCharge` BT node calls directly).
+`/CHARGE`, which the workspace's `StartCharge` BT node calls directly) and what the M20 says of
+its own health, the latched `driver_status` (`syncai_common/DriverStatus`: motion state, emergency
+stops, fault codes, whether the robot is heard), which `syncai_robot_state` latches ERROR on.
 
 **The repo root is the package itself** (`package.xml` and `Cargo.toml` are at the root); the
 Workspace pulls it into `src/syncai_driver_manager` with vcstool (replacing the C++ version).
@@ -86,7 +88,8 @@ arm in `mod.rs`.
 | `g23/parameters.rs` | `G23Parameters` (UDP endpoints, read-only), `VelocityScale` (`MandatoryParameter`, >= 0) |
 | `m20/mod.rs` | `open()`: the link (the driver) + the battery forwarder |
 | `m20/protocol.rs` | **Pure** Lynx M20 functions (16-byte header + JSON, key → `MotionParam`, policy mode → `GaitParam`, cmd_vel → axis ratio); unit tested |
-| `m20/link.rs` | `M20Link` (implements `RobotDriver`): one UDP socket, a send thread (2 Hz heartbeat, 20 Hz axis command with a cmd_vel timeout) and a receive thread (logs `MotionState`, `Gait` and `Charge`; publishes `Charge` on `charge_status`) |
+| `m20/status.rs` | **Pure**: `Report`, what the robot last said of its own health (motion state, HES, fault list, link alive), fed every ASDU; unit tested |
+| `m20/link.rs` | `M20Link` (implements `RobotDriver`): one UDP socket, a send thread (2 Hz heartbeat, 20 Hz axis command with a cmd_vel timeout) and a receive thread (logs `MotionState`, `Gait` and `Charge`; publishes `Charge` on `charge_status` and the `Report` on `driver_status`) |
 | `m20/battery.rs` | **Pure**: the M20's `/BATTERY_DATA` packs combined into one `Battery`; unit tested |
 | `m20/battery_forwarder.rs` | Subscribes `battery_topic` (`drdds/msg/BatteryData`) on its own Worker and publishes `battery_state` |
 | `m20/parameters.rs` | `M20Parameters` (read-only) |
@@ -110,9 +113,10 @@ its driver).
 **The M20** (`robot_protocol: m20`) answers the G23's own calls where it has a meaning for them:
 motion keys "0" / "2" / "4" (ESTOP = `2/22 MotionParam 2`, Soft Emergency Stop; like the G23's,
 the link stays up), `set_policy_mode` 0 / 1 (the Basic / Stair gait, `2/23 GaitParam` 0x1001 /
-0x1003) and `cmd_vel`, and publishes one topic the G23 lacks: the latched `charge_status`
+0x1003) and `cmd_vel`, and publishes two topics the G23 lacks: the latched `charge_status`
 (`std_msgs/UInt8`, the basic status report's `Charge`, published by the link's receive thread),
-how a docking started on the robot's own `/CHARGE` is followed. There is no docking call here:
+how a docking started on the robot's own `/CHARGE` is followed, and the latched `driver_status`
+(README, "What the M20 says of its own health"). There is no docking call here:
 robot01 never answered the UDP `2/24` (2026-11-30). Every other key and mode, and `set_speed_scale`, answer `success: false`.
 `set_safety_lock` works as on the G23, because the lock is this node's: it sends the M20 nothing
 (there is no M20 counterpart of `RESET_SAFETY`), and on an M20 it also holds `set_policy_mode`

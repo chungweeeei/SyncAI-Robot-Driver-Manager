@@ -7,13 +7,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rclrs::*;
 use ros_env::std_msgs::msg::UInt8;
+use ros_env::syncai_common::msg::{DriverFault, DriverStatus};
 
 use super::super::LOG_THROTTLE;
+use super::super::battery::stamp_now;
 use super::super::concurrency::{BackgroundThread, lock};
 use super::super::driver::RobotDriver;
 use super::super::health::SensorHealth;
 use super::super::udp::{self, RECV_TIMEOUT};
 use super::protocol as m20;
+use super::status::Report;
 
 // The manual recommends 20 Hz for axis commands (1.2.5)
 const SEND_PERIOD: Duration = Duration::from_millis(50);
@@ -24,6 +27,15 @@ const HEARTBEAT_PERIOD: Duration = Duration::from_millis(500);
 // UDP is lossy and a lost stop leaves the robot walking, so every stop goes out this many times
 // (the backend's teleop repeats its stops the same way)
 const STOP_REPEATS: u8 = 3;
+// Six of the robot's 2 Hz reports missed in a row. Longer than the monitor's STALE (which only
+// colours a log row): `driver_status` readers act on this one.
+const LINK_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// `driver_status` and the clock its samples are stamped with
+pub struct DriverStatusOutput {
+    pub publisher: Publisher<DriverStatus>,
+    pub clock: Clock,
+}
 
 /// Where the M20 is and how cmd_vel maps onto its axis command (see `M20Parameters`)
 #[derive(Debug, Clone, Copy)]
@@ -48,7 +60,8 @@ pub struct M20Config {
 /// * `m20_recv`: counts every datagram for the monitor's telemetry row and logs each change of
 ///   `MotionState`, `Gait` and `Charge` in the basic status report, so a stand, a lie-down, a
 ///   gait switch or a docking can be checked in the pane. `Charge` is also published, on each
-///   change, on `charge_status`.
+///   change, on `charge_status`, and what the robot says of its own health (motion state,
+///   emergency stops, fault codes, whether it is heard at all) on `driver_status`.
 ///
 /// Motion-state commands (stand / lie down / ESTOP) and gait switches are sent from the
 /// caller's thread, once: like the G23's motion keys, there is no acknowledgement and no retry.
@@ -67,6 +80,8 @@ struct Shared {
     health: Arc<SensorHealth>,
     /// `charge_status`; None in tests
     charge_status: Option<Publisher<UInt8>>,
+    /// `driver_status`; None in tests
+    driver_status: Option<DriverStatusOutput>,
     logger: Logger,
 }
 
@@ -93,6 +108,7 @@ impl M20Link {
         config: M20Config,
         health: Arc<SensorHealth>,
         charge_status: Option<Publisher<UInt8>>,
+        driver_status: Option<DriverStatusOutput>,
         logger: Logger,
     ) -> io::Result<Self> {
         let socket = udp::connect(config.target)?;
@@ -106,6 +122,7 @@ impl M20Link {
             axis: Mutex::new(AxisState::default()),
             health,
             charge_status,
+            driver_status,
             logger,
         });
 
@@ -249,6 +266,84 @@ impl Shared {
         }
     }
 
+    /// Latched like `charge_status`. `syncai_robot_state` latches ERROR on what this carries, so
+    /// a fault is also logged here, where the pane shows it beside the motion state.
+    fn publish_driver_status(&self, before: &Report, report: &Report) {
+        for error in report.errors.iter().filter(|e| !before.errors.contains(e)) {
+            log_warn!(
+                &self.logger,
+                "[M20] fault {:#06x} ({}), component {:#x}",
+                error.code,
+                m20::error_name(error.code),
+                error.component,
+            );
+        }
+        for error in before.errors.iter().filter(|e| !report.errors.contains(e)) {
+            log_info!(
+                &self.logger,
+                "[M20] fault {:#06x} ({}) cleared",
+                error.code,
+                m20::error_name(error.code),
+            );
+        }
+        if report.hard_estop != before.hard_estop {
+            log_warn!(
+                &self.logger,
+                "[M20] hard emergency stop {}",
+                if report.hard_estop {
+                    "pressed"
+                } else {
+                    "released"
+                },
+            );
+        }
+        if report.link_alive != before.link_alive && before.is_complete() {
+            log_warn!(
+                &self.logger,
+                "[M20] {}",
+                if report.link_alive {
+                    "the robot is reporting again"
+                } else {
+                    "no report from the robot for 3 s: driver_status keeps its last word"
+                },
+            );
+        }
+
+        let Some(output) = &self.driver_status else {
+            return;
+        };
+        if !report.is_complete() {
+            return;
+        }
+        let motion_state = report.motion_state.unwrap_or_default();
+        let msg = DriverStatus {
+            stamp: stamp_now(&output.clock),
+            link_alive: report.link_alive,
+            // A state outside i32 is not one the robot has; -1 names none
+            motion_state: i32::try_from(motion_state).unwrap_or(-1),
+            motion_state_name: m20::motion_state_name(motion_state).to_owned(),
+            soft_estop: report.soft_estop(),
+            hard_estop: report.hard_estop,
+            faults: report
+                .errors
+                .iter()
+                .map(|error| DriverFault {
+                    code: error.code,
+                    component: error.component,
+                    severity: if m20::error_is_warning(error.code) {
+                        DriverFault::WARNING
+                    } else {
+                        DriverFault::PROTECTION
+                    },
+                    name: m20::error_name(error.code).to_owned(),
+                })
+                .collect(),
+        };
+        if let Err(e) = output.publisher.publish(msg) {
+            log_error!(&self.logger, "[M20] publish driver_status failed: {e}");
+        }
+    }
+
     fn send_loop(&self, running: &AtomicBool) {
         let mut next_heartbeat = Instant::now();
         let mut regular_mode_sent = false;
@@ -299,11 +394,13 @@ impl Shared {
         let mut last_state: Option<i64> = None;
         let mut last_gait: Option<i64> = None;
         let mut last_charge: Option<i64> = None;
+        let mut report = Report::default();
+        let mut last_heard = Instant::now();
 
         while running.load(Ordering::Relaxed) {
-            let n = match socket.recv(&mut buf) {
-                Ok(n) => n,
-                Err(e) if udp::is_timeout(&e) => continue,
+            let received = match socket.recv(&mut buf) {
+                Ok(n) => Some(n),
+                Err(e) if udp::is_timeout(&e) => None,
                 Err(e) => {
                     // ECONNREFUSED on a connected UDP socket: nothing listens at the target yet
                     log_warn!(
@@ -312,16 +409,29 @@ impl Shared {
                         self.config.target,
                     );
                     thread::sleep(RECV_TIMEOUT);
-                    continue;
+                    None
                 }
             };
 
-            let asdu = m20::parse_packet(&buf[..n]);
-            self.health
-                .record_telemetry(self.config.target, asdu.is_none());
+            let asdu = received.and_then(|n| m20::parse_packet(&buf[..n]));
+            if received.is_some() {
+                self.health
+                    .record_telemetry(self.config.target, asdu.is_none());
+            }
             let Some(asdu) = asdu else {
+                if last_heard.elapsed() > LINK_TIMEOUT {
+                    let before = report.clone();
+                    if report.link_lost() {
+                        self.publish_driver_status(&before, &report);
+                    }
+                }
                 continue;
             };
+            last_heard = Instant::now();
+            let before = report.clone();
+            if report.accept(asdu) {
+                self.publish_driver_status(&before, &report);
+            }
             if let Some(state) = m20::reported_motion_state(asdu) {
                 if last_state != Some(state) {
                     log_info!(
