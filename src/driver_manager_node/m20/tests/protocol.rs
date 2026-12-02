@@ -187,4 +187,7 @@ fn only_a_code_named_a_warning_is_one() {
     assert!(!error_is_warning(0x8027));
     assert_eq!(error_name(0x9999), "unknown");
     assert!(!error_is_warning(0x9999));
+    // A failed docking: unlisted, but not the robot protecting itself
+    assert_eq!(error_name(0x8503), "Docking Failed");
+    assert!(error_is_warning(0x8503));
 }
