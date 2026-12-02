@@ -263,6 +263,11 @@ pub fn reported_errors(asdu: &str) -> Option<Vec<ReportedError>> {
     Some(errors)
 }
 
+/// Not in the manual: robot01 reports it for ~1 s with `Charge` 4 when a docking attempt fails
+/// (twice, 2026-12-01), and docks on the next attempt. Read as a warning, so a failed docking
+/// does not latch ERROR; what DEEP Robotics means by it is still to be asked.
+pub const DOCKING_FAILED: u32 = 0x8503;
+
 /// The manual's name for an `errorCode` (1.3.2), "unknown" for one it does not list
 pub fn error_name(code: u32) -> &'static str {
     match code {
@@ -308,15 +313,16 @@ pub fn error_name(code: u32) -> &'static str {
         0x8202 => "CPU Temperature Overheat Warning",
         0x8211 => "CPU Usage Overload Protection",
         0x8212 => "CPU Temperature Overheat Protection",
+        DOCKING_FAILED => "Docking Failed",
         _ => "unknown",
     }
 }
 
 /// Whether the robot only warns about `code`. Everything else, a code the manual does not
 /// list included, is read as the robot protecting itself: an unknown fault must not pass as
-/// harmless.
+/// harmless. [`DOCKING_FAILED`] is the one unlisted code read as a warning.
 pub fn error_is_warning(code: u32) -> bool {
-    error_name(code).ends_with("Warning")
+    code == DOCKING_FAILED || error_name(code).ends_with("Warning")
 }
 
 /// The bare integer after the first `"<key>":` in `asdu`

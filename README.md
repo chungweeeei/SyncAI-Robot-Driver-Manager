@@ -295,7 +295,9 @@ change, on the latched `driver_status` (`syncai_common/DriverStatus`):
 | `link_alive` | false once no report has arrived for 3 s; the other fields then keep the last word heard |
 
 A code the manual names a "Warning" is `WARNING`; every other one, a code the manual does not
-list included, is `PROTECTION`. The robot says "no fault" as one entry with `errorCode` 0
+list included, is `PROTECTION` — but `0x8503`, which the manual does not list and robot01
+reports for about a second with `Charge` 4 when a docking attempt fails: it is `WARNING`
+("Docking Failed"), so a failed docking does not latch `ERROR`. The robot says "no fault" as one entry with `errorCode` 0
 (robot01, 2026-12-01), read as an empty list.
 
 This node judges nothing and stops nothing on any of it: `syncai_robot_state` latches `ERROR` on
