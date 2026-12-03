@@ -111,6 +111,7 @@ cargo test --target-dir /workspace/build/.clippy
 ├── params/driver_manager_params.yaml # what every model shares: the monitor's period and timeouts
 ├── params/models/g23.yaml  # G23: protocol, UDP addresses, Livox topics, velocity correction gains
 ├── params/models/m20.yaml  # Lynx M20: protocol, motion host, axis full scale, battery and monitor topics
+├── params/models/lite3.yaml # Lite3: protocol, motion host, state port, cmd_timeout
 ├── src/
 │   ├── main.rs
 │   └── driver_manager_node/
@@ -136,6 +137,10 @@ cargo test --target-dir /workspace/build/.clippy
 │       │   ├── battery.rs    # pure: the battery packs -> one Battery
 │       │   ├── battery_forwarder.rs # /BATTERY_DATA -> battery_state
 │       │   └── parameters.rs # motion host, max_*, cmd_timeout, battery_topic
+│       ├── lite3/          # the Lite3: open() (mod.rs) and
+│       │   ├── protocol.rs   # pure SimpleCMD / ComplexCMD packets; cargo test needs no ROS
+│       │   ├── link.rs       # Lite3Link (the driver): heartbeat, nav mode, 20 Hz velocity, state count
+│       │   └── parameters.rs # motion host, state_port, cmd_timeout
 │       └── */tests/        # unit tests beside each module (included with #[path])
 │
 │   # Only for developing this repo on its own; SyncAI-Robot-Workspace does not use these
@@ -192,7 +197,7 @@ C++ README is authoritative.
 | Publishes | `imu` (`syncai_common/IMUState`, SensorData), `motor_states` (`syncai_common/MotorStates`, SensorData), `motor_states_low_rate` (the same messages thinned to 20 Hz, SensorData; what `syncai_robot_state` and the backend subscribe — `motor_states` stays at the telemetry rate, ~200 Hz), `battery_state` (`sensor_msgs/BatteryState`, reliable depth 10), `mode` (`std_msgs/Int32MultiArray`, reliable depth 10), `safety_locked` (`std_msgs/Bool`, reliable + transient local depth 1; published at startup and whenever the safety lock changes; **Rust-only addition**, not in the C++ version), M20 only: `charge_status` (`std_msgs/UInt8`, reliable + transient local depth 1; see "Driving a Lynx M20") and `driver_status` (`syncai_common/DriverStatus`, the same QoS; "What the M20 says of its own health") |
 | Subscribes | `cmd_vel` (`geometry_msgs/Twist`) → `AXES vx vy wz`; dropped (nothing sent) while the safety lock is engaged. For the sensor monitor only (**Rust-only addition**, counted, never used): `monitor_lidar_topic` (default `livox/lidar`, `livox_ros_driver2/CustomMsg` or `sensor_msgs/PointCloud2` by `monitor_lidar_type`), `monitor_imu_topic` (default `livox/imu`, `sensor_msgs/Imu`), `image_raw/compressed` (`sensor_msgs/CompressedImage`), all best-effort |
 | Services | `set_motion_key`, `set_policy_mode`, `set_speed_scale`, `set_safety_lock` (`std_srvs/SetBool`: `true` engages the safety lock without sending any command, `false` releases it **and, on a G23, always sends `RESET_SAFETY`**, which clears the controller's own lock (an M20 has none and is sent nothing); **replaces the C++ version's `reset_safety`** (`std_srvs/Trigger`), so callers of `reset_safety` must switch) |
-| Parameters | `robot_protocol` (`g23` / `m20`, read-only, declared first: only that robot's own parameters are declared). G23 only: `telemetry_recv_ip/port`, `command_target_ip/port` (read-only), `scale_fwd` / `scale_back` / `scale_left` / `scale_right` / `scale_turn_l` / `scale_turn_r` (>= 0, changeable at runtime with `ros2 param set` or `set_speed_scale`; never written back to the YAML). M20 only: `motion_host_ip/port`, `max_vx` / `max_vy` / `max_wz`, `cmd_timeout`, `battery_topic` (read-only; see "Driving a Lynx M20"). Both: `monitor_report_period` / `monitor_telemetry_timeout` / `monitor_lidar_timeout` / `monitor_imu_timeout` / `monitor_camera_timeout` / `monitor_command_idle` (seconds, read-only; see below), `monitor_lidar_topic` / `monitor_lidar_type` / `monitor_imu_topic` (read-only; see below) |
+| Parameters | `robot_protocol` (`g23` / `m20` / `lite3`, read-only, declared first: only that robot's own parameters are declared). G23 only: `telemetry_recv_ip/port`, `command_target_ip/port` (read-only), `scale_fwd` / `scale_back` / `scale_left` / `scale_right` / `scale_turn_l` / `scale_turn_r` (>= 0, changeable at runtime with `ros2 param set` or `set_speed_scale`; never written back to the YAML). M20 only: `motion_host_ip/port`, `max_vx` / `max_vy` / `max_wz`, `cmd_timeout`, `battery_topic` (read-only; see "Driving a Lynx M20"). Lite3 only: `motion_host_ip/port`, `state_port`, `cmd_timeout` (read-only; see "Driving a Lite3"). All: `monitor_report_period` / `monitor_telemetry_timeout` / `monitor_lidar_timeout` / `monitor_imu_timeout` / `monitor_camera_timeout` / `monitor_command_idle` (seconds, read-only; see below), `monitor_lidar_topic` / `monitor_lidar_type` / `monitor_imu_topic` (read-only; see below) |
 
 ### Params files and robot models
 
@@ -201,7 +206,7 @@ The launch passes two files, the second winning key by key:
 | File | Holds |
 | --- | --- |
 | `params/driver_manager_params.yaml` (`params_file:=`) | what every model shares: the sensor monitor's period and timeouts |
-| `params/models/<robot_model>.yaml` | everything that is one robot's: `g23.yaml` the protocol, UDP endpoints, Livox topics and velocity scales; `m20.yaml` the protocol, motion host, axis full scale, and the battery and monitor topics |
+| `params/models/<robot_model>.yaml` | everything that is one robot's: `g23.yaml` the protocol, UDP endpoints, Livox topics and velocity scales; `m20.yaml` the protocol, motion host, axis full scale, and the battery and monitor topics; `lite3.yaml` the protocol, motion host, state port and cmd_vel timeout |
 
 `<robot_model>` is `[system] robot_model` of the system INI, read as `g23` (with a warning) when the
 key is missing, as the Workspace's own launches read it. **A model with no file is refused**: the
@@ -281,6 +286,34 @@ UTC, not local time, for want of a time zone database in std.
 Testing without the robot: `-p robot_protocol:=m20 -p motion_host_ip:=127.0.0.1` and a UDP listener
 on 30000; **never point it at `10.21.31.103` with the robot in reach of people**.
 
+
+### Driving a Lite3 (`robot_protocol: lite3`)
+
+`[system] robot_model: lite3` loads `params/models/lite3.yaml`. The protocol is DEEP Robotics'
+high-level UDP commands (the workspace's `docs/lite3_udp_api.md`): 12-byte `SimpleCMD`
+(`code, value, type 0`) and 20-byte `ComplexCMD` (`code, 8, type 1, double`), little-endian, to
+`motion_host_ip:motion_host_port` (`192.168.1.120:43893`).
+
+| ROS call | Sent to the Lite3 |
+|---|---|
+| (always) | heartbeat `0x21040001` every 200 ms; navigation mode `0x21010C03` once after the first one |
+| `cmd_vel` | velocity commands `0x0140` / `0x0145` / `0x0141` (m/s, m/s, rad/s; clamped to ±1.0 / ±0.5 / ±1.5), re-sent at 20 Hz while younger than `cmd_timeout`, then zero three times |
+| `set_motion_key` "0" / "2" | one zero velocity, the stand-sit **toggle** `0x21010202`, navigation mode again. Both keys send the same toggle: the robot's state is not read, so "0" on a standing robot sits it down |
+| `set_motion_key` "4" | one zero velocity, the soft emergency stop `0x21020C0E` |
+| any other key, `set_policy_mode`, `set_speed_scale` | nothing; `success: false` |
+| `set_safety_lock` | nothing sent; the lock is this node's, as on the M20 |
+
+Navigation mode is what makes the robot take velocity commands from this computer; while in it the
+remote's sticks do not move the robot (`0x21010C02` is manual mode, not sent here). **Unmeasured:**
+`angular.z` is negated as the vendor's `Lite3_ROS` does; check the sign on the robot.
+
+The robot reports its state at 50 Hz to the address in its `~/jy_exe/conf/network.toml`
+(`target_port` = `state_port`, 43897); the datagrams are counted on the monitor's telemetry row and
+not parsed yet, so a Lite3 publishes no `battery_state`.
+
+Testing without the robot: `-p robot_protocol:=lite3 -p motion_host_ip:=127.0.0.1` and a UDP
+listener on 43893 (`struct.unpack('<3i' / '<3id')`). `192.168.1.120` is also the G23 controller's
+address.
 
 ### What the M20 says of its own health
 

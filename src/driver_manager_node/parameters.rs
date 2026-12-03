@@ -8,7 +8,7 @@ use std::time::Duration;
 use super::health::Thresholds;
 use super::monitor::LidarTopics;
 
-/// `robot_protocol`: which robot this node drives, `"g23"` (default) or `"m20"`. Read-only and
+/// `robot_protocol`: which robot this node drives, `"g23"` (default), `"m20"` or `"lite3"`. Read-only and
 /// declared first, because it decides everything else that exists: which `RobotDriver`, which
 /// sockets and threads, and which parameters.
 ///
@@ -25,6 +25,7 @@ pub struct RobotProtocol {
 pub enum Protocol {
     G23,
     M20,
+    Lite3,
 }
 
 impl FromStr for Protocol {
@@ -34,7 +35,10 @@ impl FromStr for Protocol {
         match value {
             "g23" => Ok(Self::G23),
             "m20" => Ok(Self::M20),
-            other => Err(format!("invalid robot_protocol '{other}' (g23 or m20)")),
+            "lite3" => Ok(Self::Lite3),
+            other => Err(format!(
+                "invalid robot_protocol '{other}' (g23, m20 or lite3)"
+            )),
         }
     }
 }
@@ -42,7 +46,12 @@ impl FromStr for Protocol {
 impl RobotProtocol {
     pub fn declare(node: &Node) -> Result<Self, DeclarationError> {
         Ok(Self {
-            value: read_only_text(node, "robot_protocol", "g23", "robot to drive: g23 or m20")?,
+            value: read_only_text(
+                node,
+                "robot_protocol",
+                "g23",
+                "robot to drive: g23, m20 or lite3",
+            )?,
         })
     }
 

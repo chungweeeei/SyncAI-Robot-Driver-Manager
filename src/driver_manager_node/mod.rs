@@ -3,6 +3,7 @@ mod concurrency;
 mod driver;
 mod g23;
 mod health;
+mod lite3;
 mod m20;
 mod monitor;
 mod parameters;
@@ -34,7 +35,8 @@ const LOG_THROTTLE: Duration = Duration::from_secs(1);
 ///
 /// The `robot_protocol` parameter picks the robot, and with it the `RobotDriver` behind cmd_vel
 /// and the services: the G23 gait controller (`g23`: two UDP sockets, telemetry in, ASCII
-/// commands out) or a DEEP Robotics Lynx M20 (`m20`: one `M20Link`). Every socket is opened
+/// commands out), a DEEP Robotics Lynx M20 (`m20`: one `M20Link`) or a DEEP Robotics Lite3
+/// (`lite3`: one `Lite3Link`). Every socket is opened
 /// during construction; if any fails an error is returned, so the node never comes up
 /// half-connected.
 ///
@@ -48,6 +50,7 @@ const LOG_THROTTLE: Duration = Duration::from_secs(1);
 /// | Telemetry receive | Its own std::thread, entirely outside the executor (G23 only) |
 /// | M20 send / recv   | Two std::threads in `M20Link` (M20 only)                      |
 /// | M20 battery       | Its own Worker: /BATTERY_DATA -> battery_state (M20 only)     |
+/// | Lite3 send / recv | Two std::threads in `Lite3Link` (Lite3 only)                  |
 /// | Lidar / camera    | One Worker, only counting messages for the monitor            |
 /// | Status table      | Its own std::thread (`monitor`), reading `SensorHealth`       |
 ///
@@ -59,8 +62,8 @@ pub struct DriverManagerNode {
     // (the G23's telemetry thread, the M20's battery forwarder) go first, so they are stopped
     // before the workers and the node handle are torn down.
     _monitor: BackgroundThread,
-    /// Whatever the robot keeps alive besides its driver (`g23::Background` or
-    /// `m20::Background`), held only to be dropped here. The driver itself is in the cmd_vel and
+    /// Whatever the robot keeps alive besides its driver (`g23::Background`, `m20::Background`
+    /// or `lite3::Background`), held only to be dropped here. The driver itself is in the cmd_vel and
     /// services workers.
     _robot_background: Box<dyn Any>,
     _sensor_subscriptions: SensorSubscriptions,
@@ -88,6 +91,10 @@ impl DriverManagerNode {
                 }
                 Protocol::M20 => {
                     let (driver, background) = m20::open(&node, &health)?;
+                    (driver, Box::new(background))
+                }
+                Protocol::Lite3 => {
+                    let (driver, background) = lite3::open(&node, &health)?;
                     (driver, Box::new(background))
                 }
             };

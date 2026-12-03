@@ -93,6 +93,10 @@ arm in `mod.rs`.
 | `m20/battery.rs` | **Pure**: the M20's `/BATTERY_DATA` packs combined into one `Battery`; unit tested |
 | `m20/battery_forwarder.rs` | Subscribes `battery_topic` (`drdds/msg/BatteryData`) on its own Worker and publishes `battery_state` |
 | `m20/parameters.rs` | `M20Parameters` (read-only) |
+| `lite3/mod.rs` | `open()`: the link (the driver) |
+| `lite3/protocol.rs` | **Pure** Lite3 functions (`SimpleCMD` / `ComplexCMD` packets, key → code, cmd_vel → three velocity commands); unit tested |
+| `lite3/link.rs` | `Lite3Link` (implements `RobotDriver`): a command socket (send thread: 5 Hz heartbeat, navigation mode, 20 Hz velocity with a cmd_vel timeout) and a bound state socket (receive thread: counted for the monitor only) |
+| `lite3/parameters.rs` | `Lite3Parameters` (read-only) |
 
 **Params files.** `params/driver_manager_params.yaml` holds only what every model shares (the
 monitor's period and timeouts); everything that is one robot's is in
@@ -122,6 +126,13 @@ robot01 never answered the UDP `2/24` (2026-11-30). Every other key and mode, an
 (there is no M20 counterpart of `RESET_SAFETY`), and on an M20 it also holds `set_policy_mode`
 back, a gait switch being a change in how the robot moves. Its motion host is `10.21.31.103:30000` on its
 internal LAN: **the same real-robot rule applies to it** — test against
+`motion_host_ip:=127.0.0.1`.
+
+**The Lite3** (`robot_protocol: lite3`, workspace `docs/lite3_udp_api.md`): motion keys "0" / "2"
+both send the stand-sit toggle (the state report is not parsed, so nothing knows which it is), "4"
+the soft emergency stop, and cmd_vel the velocity commands in navigation mode (sent at startup and
+after each toggle); everything else answers `success: false`, and no `battery_state` is published.
+Its motion host is `192.168.1.120:43893` — the G23 controller's IP: test against
 `motion_host_ip:=127.0.0.1`.
 
 **`battery_state` is published on both robots**, through one builder
