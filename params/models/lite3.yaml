@@ -1,0 +1,28 @@
+# DEEP Robotics Lite3: loaded after driver_manager_params.yaml when the INI's
+# [system] robot_model is lite3 (launch/driver_manager.launch.py), and wins key
+# by key. Only a Lite3's keys are here: a G23 or M20 key set in this file is
+# silently ignored.
+/**:
+  ros__parameters:
+    # The Lite3's high-level UDP commands (workspace docs/lite3_udp_api.md).
+    # Behind the same ROS interface only motion keys "0" / "2" (both the
+    # stand-sit TOGGLE: the robot's state is not read yet), "4" (soft ESTOP)
+    # and cmd_vel reach the robot; every other key, set_policy_mode and
+    # set_speed_scale answer success: false.
+    robot_protocol: "lite3"
+
+    # The motion host's command server. Same IP as the G23's controller: test
+    # against 127.0.0.1.
+    motion_host_ip: "192.168.1.120"
+    motion_host_port: 43893
+
+    # Where the robot reports its state (50 Hz), its ~/jy_exe/conf/network.toml
+    # target_port; that file's ip must be this computer's. Counted only.
+    state_port: 43897
+
+    # cmd_vel is re-sent at 20 Hz while younger than this, then zero three
+    # times. Under the robot's own 250 ms stop.
+    cmd_timeout: 0.2
+
+    # The monitor's lidar / IMU topics are the shared defaults (livox): the
+    # Lite3's sensors are not settled yet.
