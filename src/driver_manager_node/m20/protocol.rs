@@ -263,10 +263,11 @@ pub fn reported_errors(asdu: &str) -> Option<Vec<ReportedError>> {
     Some(errors)
 }
 
-/// Not in the manual: robot01 reports it for ~1 s with `Charge` 4 when a docking attempt fails
-/// (twice, 2026-12-01), and docks on the next attempt. Read as a warning, so a failed docking
-/// does not latch ERROR; what DEEP Robotics means by it is still to be asked.
-pub const DOCKING_FAILED: u32 = 0x8503;
+/// The autonomous charging errors (0x85xx, Autonomous Charging Manual V1.0.1-0, 3): the robot
+/// ends the charge and stands, so they end a docking, never latch ERROR.
+fn is_charging_error(code: u32) -> bool {
+    code & 0xFF00 == 0x8500
+}
 
 /// The manual's name for an `errorCode` (1.3.2), "unknown" for one it does not list
 pub fn error_name(code: u32) -> &'static str {
@@ -313,16 +314,21 @@ pub fn error_name(code: u32) -> &'static str {
         0x8202 => "CPU Temperature Overheat Warning",
         0x8211 => "CPU Usage Overload Protection",
         0x8212 => "CPU Temperature Overheat Protection",
-        DOCKING_FAILED => "Docking Failed",
+        0x8501 => "Location Information Timeout",
+        0x8502 => "Localization Startup Failure",
+        0x8503 => "No Location Information",
+        0x8506 => "No Current",
+        0x8509 => "Charging Dock Entry Timeout",
+        0x8510 => "Charging Dock Exit Timeout",
         _ => "unknown",
     }
 }
 
 /// Whether the robot only warns about `code`. Everything else, a code the manual does not
 /// list included, is read as the robot protecting itself: an unknown fault must not pass as
-/// harmless. [`DOCKING_FAILED`] is the one unlisted code read as a warning.
+/// harmless. A charging error, listed or not, is a warning.
 pub fn error_is_warning(code: u32) -> bool {
-    code == DOCKING_FAILED || error_name(code).ends_with("Warning")
+    is_charging_error(code) || error_name(code).ends_with("Warning")
 }
 
 /// The bare integer after the first `"<key>":` in `asdu`
