@@ -1,0 +1,8 @@
+# Over params/models/m20.yaml when the system INI has [sensor.lidar] source: seyond -- the two
+# Seyond lidars with seyond1's IMU in place of the vendor's RoboSense and /IMU. Bare /** key, as
+# there.
+/**:
+  ros__parameters:
+    # The IMU Point-LIO runs on with this source: seyond_lidar_driver's, in this robot's
+    # namespace. The lidar row keeps pointlio/body_cloud, which is this source's cloud too.
+    monitor_imu_topic: "iv_imu1"
