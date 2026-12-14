@@ -1,5 +1,5 @@
 //! The robot's battery as this node reports it: one `Battery` reading from either robot's
-//! source (the G23's `BMS_V2` telemetry, the M20's `/BATTERY_DATA`), and the one
+//! source (the G23's `kind=state` replies, the M20's `/BATTERY_DATA`), and the one
 //! `battery_state` message and publisher both are published through.
 
 use rclrs::*;
@@ -100,3 +100,7 @@ pub fn stamp_now(clock: &Clock) -> TimeMsg {
         nanosec: nsec.rem_euclid(1_000_000_000) as u32,
     }
 }
+
+#[cfg(test)]
+#[path = "tests/battery.rs"]
+mod tests;
