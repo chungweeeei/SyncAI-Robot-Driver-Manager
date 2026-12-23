@@ -207,6 +207,7 @@ The launch passes two files, the second winning key by key:
 | --- | --- |
 | `params/driver_manager_params.yaml` (`params_file:=`) | what every model shares: the sensor monitor's period and timeouts |
 | `params/models/<robot_model>.yaml` | everything that is one robot's: `g23.yaml` the protocol, UDP endpoints, Livox topics and velocity scales; `m20.yaml` the protocol, motion host, axis full scale, and the battery and monitor topics; `lite3.yaml` the protocol, motion host, state port and cmd_vel timeout |
+| `params/models/<robot_model>/<source>.yaml` | a **lidar source** (`[sensor.lidar] source` in the INI) over the model's file, refused when missing (`mid360`, `mid360s` and `robosense`, the models' own lidars, have none): `m20/seyond.yaml` sets `monitor_imu_topic: iv_imu1`, the Seyond IMU Point-LIO runs on in place of `/IMU` (the lidar row keeps `pointlio/body_cloud`) |
 
 `<robot_model>` is `[system] robot_model` of the system INI, read as `g23` (with a warning) when the
 key is missing, as the Workspace's own launches read it. **A model with no file is refused**: the

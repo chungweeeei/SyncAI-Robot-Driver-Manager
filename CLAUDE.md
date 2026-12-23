@@ -105,7 +105,10 @@ monitor's period and timeouts); everything that is one robot's is in
 `scale_*`; `m20.yaml`: `robot_protocol`, `motion_host_*`, `max_*`, `cmd_timeout`, `battery_topic`
 and its monitor topics. The launch **refuses a model with no file** (the code defaults would bind
 on `0.0.0.0:50012` with every scale 1.0 and look healthy). A new robot-specific key goes in the
-model files, not the shared one. The files say what constrains an edit (unmeasured, change together
+model files, not the shared one. A lidar source (`[sensor.lidar] source`, the M20's `seyond`) lays
+`params/models/<robot_model>/<source>.yaml` over the model's file (refused when missing; none for a
+model's own lidar, `OWN_LIDARS`): the
+monitor's IMU topic follows the IMU Point-LIO runs on. The files say what constrains an edit (unmeasured, change together
 with X); the measurements behind a value are in the README.
 
 **Only the robot's own parameters are declared.** `robot_protocol` is declared first and picks the
