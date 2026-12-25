@@ -11,7 +11,7 @@ use ros_env::std_msgs::msg::Header;
 pub const NUM_CELLS: usize = 8;
 
 /// Below this current magnitude [A] the pack is neither charging nor discharging; the same
-/// deadband the G23 controller's bms.rs uses for its own mode code
+/// deadband as the G23 controller's own BMS code
 const IDLE_CURRENT: f32 = 0.1;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -23,19 +23,17 @@ pub struct Battery {
     /// Mean of the thermistors that reported a value; NaN if none did
     pub temperature: f32,
     pub charge_state: ChargeState,
-    /// Per-cell voltages, only when the packet carries all of them; a cell bms.rs has not read
-    /// yet is NaN
+    /// Per-cell voltages, only when the packet carries all of them; NaN for a cell not read yet
     pub cells: Option<[f32; NUM_CELLS]>,
-    /// Remaining charge [Ah]; None on the G23, whose BMS packet does not carry it (the M20's
-    /// does, `m20/battery.rs`)
+    /// Remaining charge [Ah]; None on the G23, whose BMS packet does not carry it
     pub charge: Option<f32>,
     /// Nominal capacity [Ah]; None on the G23, as `charge`
     pub design_capacity: Option<f32>,
 }
 
-/// Derived from the current sign (BatteryState: negative while discharging) rather than
-/// bms.rs's mode field, which checks the CHG FET bit first. That bit is also set during normal
-/// discharge, so the mode field can read "charging" while the robot is walking.
+/// Derived from the current sign (BatteryState: negative while discharging), not from the G23
+/// BMS's mode field: that follows the CHG FET bit, which is also set during normal discharge, so
+/// it can read "charging" while the robot is walking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChargeState {
     Charging,
@@ -70,9 +68,8 @@ pub fn mean_temperature(readings: impl IntoIterator<Item = f32>) -> f32 {
     temps.iter().sum::<f32>() / temps.len() as f32
 }
 
-/// `battery_state`, reliable depth 10 (the C++ version's QoS). Created by the G23's telemetry
-/// publishers and by the M20's battery forwarder, so both robots publish the same topic with
-/// the same QoS: `syncai_robot_state` and charge.xml's `WaitForCharging` read it.
+/// `battery_state`, reliable depth 10. Both robots publish it through this one, so its readers
+/// (`syncai_robot_state`, charge.xml's `WaitForCharging`) need not know which robot it is.
 pub fn create_battery_state(node: &Node) -> Result<Publisher<BatteryState>, RclrsError> {
     node.create_publisher("battery_state".keep_last(10))
 }

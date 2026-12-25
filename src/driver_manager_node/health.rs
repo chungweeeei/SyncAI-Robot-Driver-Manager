@@ -148,10 +148,8 @@ pub enum Camera {
     Rear,
 }
 
-/// Every sensor the node watches, shared between the threads that feed it (telemetry thread,
-/// cmd_vel and services workers through `CommandLink`, the sensor worker) and the monitor
-/// thread that reads it. Each stream has its own lock so the 200 Hz IMU never waits on the
-/// camera.
+/// Every sensor the node watches, shared between the threads that feed it and the monitor thread
+/// that reads it. Each stream has its own lock so the 200 Hz IMU never waits on the camera.
 #[derive(Debug, Default)]
 pub struct SensorHealth {
     telemetry: Mutex<StreamStats>,
@@ -225,9 +223,8 @@ impl SensorHealth {
         lock(stats).record_value(Instant::now(), bytes as u64);
     }
 
-    /// The rows of the table, in display order: telemetry, command, lidar, imu, cam_front,
-    /// cam_rear.
-    /// `safety_locked` is shown on the command row, since the lock is what gates that link.
+    /// The rows of the table, in display order. `safety_locked` is shown on the command row, since
+    /// the lock is what gates that link.
     pub fn rows(
         &self,
         now: Instant,
@@ -280,10 +277,7 @@ impl SensorHealth {
                     if safety_locked { "ON" } else { "off" },
                 ),
             },
-            // The cloud and the IMU are separate rows with their own timeouts: they can stop
-            // independently (on the G23 they come in on different UDP ports from the MID360,
-            // and the M20's /IMU is the vendor's, not the lidar's), and a row of its own gives
-            // the IMU its own rate and age
+            // A row of its own, not part of the lidar's: the two can stop independently
             Row {
                 name: "lidar",
                 status: classify_stream(&cloud, thresholds.lidar_timeout),

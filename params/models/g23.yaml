@@ -1,11 +1,8 @@
-# G23 (this stack's own quadruped): loaded after driver_manager_params.yaml
-# when the INI's [system] robot_model is g23, or has no robot_model at all
-# (launch/driver_manager.launch.py), and wins key by key. Only a G23's keys are
-# here: the node declares a robot's own parameters and no other's.
+# The G23, this stack's own quadruped: loaded over driver_manager_params.yaml. Only a G23's keys
+# are here: the node declares a robot's own parameters and no other's.
 /**:
   ros__parameters:
-    # Also the code's default; named so that a robot speaks the G23 protocol
-    # because its INI says g23, not because nobody set anything.
+    # Also the code's default; named so the protocol is this file's choice.
     robot_protocol: "g23"
 
     # --- UDP session with the robot controller ---
@@ -17,12 +14,8 @@
     command_target_port: 50051
 
     # --- Sensor monitor's lidar row ---
-    # The G23's Livox driver publishes CustomMsg (xfer_format 1) on livox/lidar
-    # and its IMU (sensor_msgs/Imu) on livox/imu, relative names resolving
-    # under /<robot_id>. monitor_lidar_type picks the subscription: livox
-    # (CustomMsg) or pointcloud2 (sensor_msgs/PointCloud2). These are also the
-    # code defaults; they are named here so this file says everything that is
-    # the G23's.
+    # The Livox driver's CustomMsg cloud and its IMU, relative to /<robot_id>.
+    # monitor_lidar_type is livox (CustomMsg) or pointcloud2 (sensor_msgs/PointCloud2).
     monitor_lidar_topic: "livox/lidar"
     monitor_lidar_type: "livox"
     monitor_imu_topic: "livox/imu"

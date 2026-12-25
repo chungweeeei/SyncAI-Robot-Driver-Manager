@@ -8,7 +8,6 @@ use super::concurrency::lock;
 pub const SEND_PERIOD: Duration = Duration::from_millis(50);
 
 /// UDP is lossy and a lost stop leaves the robot walking, so every stop goes out this many times
-/// (the backend's teleop repeats its stops the same way)
 pub const STOP_REPEATS: u8 = 3;
 
 /// The newest cmd_vel, held for a send thread that re-sends it: the cmd_vel watchdog of a robot

@@ -1,14 +1,8 @@
-# DEEP Robotics Lite3: loaded after driver_manager_params.yaml when the INI's
-# [system] robot_model is lite3 (launch/driver_manager.launch.py), and wins key
-# by key. Only a Lite3's keys are here: a G23 or M20 key set in this file is
-# silently ignored.
+# DEEP Robotics Lite3: loaded over driver_manager_params.yaml. Only a Lite3's keys are here: a G23
+# or M20 key is silently ignored.
 /**:
   ros__parameters:
-    # The Lite3's high-level UDP commands.
-    # Behind the same ROS interface only motion keys "0" / "2" (both the
-    # stand-sit TOGGLE: the robot's state is not read yet), "4" (soft ESTOP)
-    # and cmd_vel reach the robot; every other key, set_policy_mode and
-    # set_speed_scale answer success: false.
+    # What reaches the robot, and what is refused: README, "Driving a Lite3".
     robot_protocol: "lite3"
 
     # The motion host's command server. Same IP as the G23's controller: test

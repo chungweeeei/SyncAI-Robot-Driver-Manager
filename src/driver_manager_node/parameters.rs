@@ -11,10 +11,9 @@ use super::health::Thresholds;
 /// Read-only and declared first, because it decides everything else that exists: which
 /// `RobotDriver`, which sockets and threads, and which parameters.
 ///
-/// Only the robot's own parameters are declared (its `parameters.rs`), so `ros2 param list` on
-/// an M20 shows no `telemetry_*` / `command_*` / `scale_*`. A parameter is undeclared when
-/// its handle drops, which is why every parameters struct is kept for the node's life even
-/// when it is read only once.
+/// Only the robot's own parameters are declared (its `parameters.rs`). A parameter is undeclared
+/// when its handle drops, so every parameters struct is kept for the node's life even when it is
+/// read only once.
 pub struct RobotProtocol {
     pub value: ReadOnlyParameter<Arc<str>>,
 }
@@ -90,9 +89,6 @@ pub struct LidarTopics {
 
 /// The sensor monitor's report period, per-stream timeouts (seconds) and the lidar topics it
 /// counts. Read once when the monitor starts, so they are read-only.
-///
-/// The topics are parameters because each robot's lidar is published differently; the values
-/// and the reasons are in `params/models/<robot_model>.yaml`.
 pub struct MonitorParameters {
     pub report_period: ReadOnlyParameter<f64>,
     pub telemetry_timeout: ReadOnlyParameter<f64>,

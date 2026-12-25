@@ -46,18 +46,15 @@ pub struct M20Config {
 /// send and to receive (the robot reports to the heartbeat's source port).
 ///
 /// Two threads:
-/// * `m20_send` (20 Hz): the heartbeat every 500 ms, and the axis command. Unlike the G23 path,
-///   which forwards each cmd_vel once and leaves stopping to the controller, this re-sends the
-///   newest cmd_vel until it is `cmd_timeout` old, then stops the robot (`VelocityHold`): the
-///   manual does not say what the M20 does when axis commands stop.
-/// * `m20_recv`: counts every datagram for the monitor's telemetry row and logs each change of
-///   `MotionState`, `Gait` and `Charge` in the basic status report, so a stand, a lie-down, a
-///   gait switch or a docking can be checked in the pane. `Charge` is also published, on each
-///   change, on `charge_status`, and what the robot says of its own health (motion state,
-///   emergency stops, fault codes, whether it is heard at all) on `driver_status`.
+/// * `m20_send` (20 Hz): the heartbeat, and the newest cmd_vel re-sent until it is `cmd_timeout`
+///   old, then stops (`VelocityHold`): the manual does not say what the M20 does when axis
+///   commands stop.
+/// * `m20_recv`: counts every datagram for the monitor's telemetry row, logs each change of
+///   `MotionState`, `Gait` and `Charge`, and publishes `charge_status` and `driver_status` on
+///   change.
 ///
 /// Motion-state commands (stand / lie down / ESTOP) and gait switches are sent from the
-/// caller's thread, once: like the G23's motion keys, there is no acknowledgement and no retry.
+/// caller's thread, once: there is no acknowledgement and no retry.
 pub struct M20Link {
     shared: Arc<Shared>,
     // Each stops and joins when the link drops
@@ -124,9 +121,8 @@ impl M20Link {
 
     /// Sends one motion-state switch (`MotionParam`). The current axis command and its trailing
     /// stops are dropped and one zero sent first, so the robot is not still being driven while it
-    /// stands up, lies down or emergency-stops. The socket and the send thread are left as they
-    /// are for every switch, the soft emergency stop included: a cmd_vel after it is forwarded
-    /// again, as on the G23, where only the safety lock drops it.
+    /// stands up, lies down or emergency-stops. A later cmd_vel is forwarded again, after an
+    /// ESTOP too: only the safety lock drops it.
     /// Standing also re-sends Regular mode first: axis commands are honoured only in it, and the
     /// robot's remote or app may have switched it since this node started.
     pub fn set_motion_state(&self, param: i32) {
@@ -187,9 +183,7 @@ impl RobotDriver for M20Link {
     /// A gait switch changes how the robot moves, so the lock holds it back like a motion key.
     ///
     /// `reset_safety` is left at its default: the M20's protocol has no counterpart of the G23's
-    /// RESET_SAFETY, so releasing the lock sends the M20 nothing. Engaging it sends nothing
-    /// either; a cmd_vel already being re-sent stops by itself `cmd_timeout` later, since the
-    /// lock drops every cmd_vel after it.
+    /// RESET_SAFETY.
     fn locks_policy_mode(&self) -> bool {
         true
     }

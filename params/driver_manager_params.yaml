@@ -1,43 +1,19 @@
-# Parameters for the syncai_driver_manager node.
+# What every robot model shares; params/models/<robot_model>.yaml is loaded over it (README,
+# "Params files and robot models").
 #
-# The key is a bare /** rather than the /**/driver_manager the rclcpp version
-# used: rclrs only matches a params-file key that is exactly "/**" or exactly
-# the node's fully-qualified name (/<robot_id>/driver_manager), with no wildcard
-# expansion, so /**/driver_manager silently matches nothing and every value
-# below falls back to its code default. /** is safe here because this file is
-# only ever passed to this one node (see launch/driver_manager.launch.py).
-#
-# This file holds what every robot model shares (today: the sensor monitor's
-# period and timeouts). What belongs to one model is in
-# params/models/<robot_model>.yaml, which the launch loads after this file.
-# Run without the launch (or with this file alone), a G23 comes up on its code
-# defaults — telemetry 0.0.0.0:50012 and every scale 1.0 — which do NOT match
-# robot01.
+# The key must stay a bare /**: rclrs does not expand /**/driver_manager, which silently matches
+# nothing and leaves every value at its code default.
 /**:
   ros__parameters:
-    # --- Sensor monitor (the status table on stdout) ---
-    # The node prints one table of telemetry / command / lidar / imu / cam_front
-    # / cam_rear every monitor_report_period seconds, and logs a WARN the moment a stream
-    # goes quiet for longer than its timeout (an INFO when it recovers). 5 s
-    # keeps the pane readable and the multilog small (~8 lines per report)
-    # while still being the first thing an engineer sees when attaching.
+    # --- Sensor monitor (README, "Sensor status on stdout") ---
+    # Seconds between two status tables.
     monitor_report_period: 5.0
-    # Timeouts are a few periods of each stream's nominal rate, so one late
-    # message never flips a sensor to STALE:
-    #   telemetry  the controller streams several sections per second  -> 1.0 s
-    #   lidar      the G23's MID360 cloud at 10 Hz (5 periods)         -> 0.5 s
-    #   imu        the G23's MID360 IMU at 200 Hz (40 periods; still
-    #              10 periods of a 50 Hz IMU)                          -> 0.2 s
-    #   camera     camera_feeder's front/ and rear/image_raw/compressed
-    #              at 10 Hz, one row each                              -> 1.0 s
-    # The M20's rows read Point-LIO's body_cloud and the vendor's /IMU, whose
-    # rate is unmeasured; if either is slower, set its timeout in
-    # params/models/m20.yaml.
+    # A few periods of each stream's nominal rate, so one late message never flips a row to STALE:
+    # lidar and cameras 10 Hz, the G23's IMU 200 Hz. The rate of the M20's /IMU is unmeasured; if
+    # it needs longer, set the timeout in params/models/m20.yaml.
     monitor_telemetry_timeout: 1.0
     monitor_lidar_timeout: 0.5
     monitor_imu_timeout: 0.2
     monitor_camera_timeout: 1.0
-    # The command link has no acknowledgement, so it can only be OK (sent
-    # recently), IDLE (nothing to send — normal while nobody drives) or ERROR
-    # (a local send failed within the last 2 s).
+    # The command row reads IDLE after this long without a send: normal while nobody drives.
     monitor_command_idle: 1.0

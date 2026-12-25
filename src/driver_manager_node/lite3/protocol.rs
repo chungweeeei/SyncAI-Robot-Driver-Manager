@@ -1,5 +1,5 @@
-//! DEEP Robotics Lite3's high-level UDP commands: pure
-//! functions from what the node is asked to bytes on the wire. Little-endian, `#pragma pack(4)`.
+//! DEEP Robotics Lite3's high-level UDP commands: pure functions from what the node is asked to
+//! bytes on the wire. Little-endian, `#pragma pack(4)`.
 
 use super::super::driver::ESTOP_KEY;
 

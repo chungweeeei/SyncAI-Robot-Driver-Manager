@@ -23,8 +23,7 @@ const SLEEP_STEP: Duration = Duration::from_millis(100);
 ///
 /// One worker of their own, so the cameras' JPEGs and the lidar IMU's 200 Hz never queue
 /// behind cmd_vel or a service. Every subscription is best-effort, which matches both a
-/// reliable and a best-effort publisher. Which lidar topics, and why, is each robot's params
-/// file's (`params/models/<robot_model>.yaml`).
+/// reliable and a best-effort publisher. Which lidar topics is the robot's params file's.
 pub struct SensorSubscriptions {
     _worker: Worker<Arc<SensorHealth>>,
     /// A subscription of whichever message type `monitor_lidar_type` names, held only to stay
@@ -43,9 +42,7 @@ impl SensorSubscriptions {
         let worker = node.create_worker(health);
 
         let lidar_cloud: Box<dyn Any> = match lidar.cloud_type {
-            // CustomMsg is what the Livox driver publishes in the nav and mapping sessions
-            // (xfer_format 1). The CALIBRATION session switches it to PointCloud2, but that
-            // session does not run this node.
+            // What the Livox driver publishes in every session that runs this node (xfer_format 1)
             LidarMsgType::Livox => Box::new(worker.create_subscription(
                 lidar.cloud.sensor_data_qos(),
                 |health: &mut Arc<SensorHealth>, msg: CustomMsg| {

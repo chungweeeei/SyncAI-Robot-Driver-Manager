@@ -1,9 +1,7 @@
-# Launch the syncai_driver_manager node — the UDP bridge to the gait controller.
+# Launch the syncai_driver_manager node: the UDP bridge to the robot's motion controller.
 #
-# robot_id is read from the system config INI at launch time (same convention
-# as sys_manager.launch.py) and is used as the node namespace, so all the
-# node's relative topics and services get the /<robot_id> prefix. This node
-# publishes no TF frame names, so it needs no frame-parameter rewriting.
+# The system INI's [system] robot_id is the node's namespace, and robot_model / [sensor.lidar]
+# source pick the params files laid over the shared one (README, "Params files and robot models").
 
 import configparser
 import os
@@ -16,15 +14,11 @@ from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-# Absolute path so the INI resolves no matter what cwd the launch is started
-# from — the old relative path only worked because every entrypoint happened
-# to run from the workspace root. ~/robot_ws is the workspace inside the robot
-# container, where docker-compose bind-mounts the per-robot instance INI over
-# config/system.ini.
+# Absolute, so it resolves from any cwd. ~/robot_ws is the workspace inside the robot container,
+# where docker-compose bind-mounts the robot's instance INI over config/system.ini.
 DEFAULT_SYSTEM_INI = os.path.expanduser("~/robot_ws/config/system.ini")
 FALLBACK_ROBOT_ID = "default_robot"
-# Every INI before [system] robot_model existed is a G23's (the workspace's
-# launches read the key the same way)
+# An INI with no robot_model is a G23's, as in the workspace's other launches
 DEFAULT_ROBOT_MODEL = "g23"
 
 logger = launch_logging.get_logger("driver_manager.launch")
@@ -91,8 +85,7 @@ def source_params_file(model: str, source: str) -> str:
 
 
 def launch_setup(context, *args, **kwargs):
-    # LaunchConfiguration values only resolve inside an OpaqueFunction, and we
-    # need the resolved robot_id here to namespace the node.
+    # LaunchConfiguration values only resolve inside an OpaqueFunction
     config_path = LaunchConfiguration("system_config").perform(context)
     robot_id = read_system_key(config_path, "robot_id", FALLBACK_ROBOT_ID)
 
@@ -102,9 +95,8 @@ def launch_setup(context, *args, **kwargs):
     if lidar_source:
         parameters.append(source_params_file(robot_model, lidar_source))
 
-    # No `name=`: the node is constructed as "driver_manager", and the params
-    # file uses a bare /** key (rclrs does not expand /**/driver_manager-style
-    # wildcards), so it matches in any namespace.
+    # No `name=`: the node names itself "driver_manager", and the params files' bare /** key
+    # matches it in any namespace.
     driver_manager_node = Node(
         package="syncai_driver_manager",
         executable="driver_manager_node",

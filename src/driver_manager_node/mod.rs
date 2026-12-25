@@ -31,35 +31,17 @@ use subscriber::{CmdVelContext, Subscribers};
 /// How often a warning that repeats with every failed send, receive or publish is logged
 const LOG_THROTTLE: Duration = Duration::from_secs(1);
 
-/// The boundary between ROS 2 and the gait controller: nothing below this node is ROS.
+/// The boundary between ROS 2 and a robot's motion controller: nothing below this node is ROS.
 ///
-/// The `robot_protocol` parameter picks the robot, and with it the `RobotDriver` behind cmd_vel
-/// and the services: the G23 gait controller (`g23`: two UDP sockets, telemetry in, ASCII
-/// commands out), a DEEP Robotics Lynx M20 (`m20`: one `M20Link`) or a DEEP Robotics Lite3
-/// (`lite3`: one `Lite3Link`). Every socket is opened during construction; if any fails an error
-/// is returned, so the node never comes up half-connected.
+/// `robot_protocol` picks the robot, and with it the `RobotDriver` behind cmd_vel and the
+/// services. Every socket is opened during construction; if any fails an error is returned, so the
+/// node never comes up half-connected.
 ///
-/// Threading. An rclrs Worker is what an rclcpp MutuallyExclusive callback group is, with a
-/// thread of its own: its callbacks run one at a time, and two workers run concurrently.
-///
-/// | Work              | Runs on                                                       |
-/// |-------------------|---------------------------------------------------------------|
-/// | cmd_vel           | Its own rclrs Worker (its own thread)                         |
-/// | The four services | One shared Worker: serialized, but concurrent with cmd_vel    |
-/// | Telemetry receive | Its own std::thread, entirely outside the executor (G23 only) |
-/// | M20 send / recv   | Two std::threads in `M20Link` (M20 only)                      |
-/// | M20 battery       | Its own Worker: /BATTERY_DATA -> battery_state (M20 only)     |
-/// | Lite3 send / recv | Two std::threads in `Lite3Link` (Lite3 only)                  |
-/// | Lidar / camera    | One Worker, only counting messages for the monitor            |
-/// | Status table      | Its own std::thread (`monitor`), reading `SensorHealth`       |
-///
-/// `SensorHealth` is the one piece of state all of them share: the telemetry thread, the
-/// command link (from cmd_vel and the services) and the sensor worker write it, and the monitor
-/// thread reads it to print the stdout status table.
+/// An rclrs Worker runs its callbacks one at a time on a thread of its own, and two workers run
+/// concurrently; README, "Architecture", has what runs on which.
 pub struct DriverManagerNode {
-    // Fields drop in declaration order. The monitor thread and the robot's own background work
-    // (the G23's telemetry thread, the M20's battery forwarder) go first, so they are stopped
-    // before the workers and the node handle are torn down.
+    // Fields drop in declaration order: the monitor thread and the robot's background work go
+    // first, so they are stopped before the workers and the node handle are torn down.
     _monitor: BackgroundThread,
     /// Whatever the robot keeps alive besides its driver (`driver::Robot`). The driver itself is
     /// in the cmd_vel and services workers.

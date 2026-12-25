@@ -9,9 +9,8 @@ use std::thread::{self, JoinHandle};
 /// and joins, so whatever the body owns (a socket, publishers) is closed by the time the drop
 /// returns. A body that blocks must wake often enough to see the flag (`udp::RECV_TIMEOUT`).
 ///
-/// rclrs installs no SIGINT handler, so on Ctrl-C the process ends without any of this
-/// running; it matters when the node is torn down in an orderly way (an error out of `spin`,
-/// a failed construction, a test).
+/// rclrs installs no SIGINT handler, so Ctrl-C ends the process without any of this; it matters
+/// when the node is torn down in an orderly way (an error out of `spin`, a failed construction).
 pub struct BackgroundThread {
     running: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
