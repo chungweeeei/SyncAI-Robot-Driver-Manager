@@ -36,16 +36,17 @@ address of this machine.
 
 ### Params files and robot models
 
-The launch passes two files, the second winning key by key:
+The launch passes these in order, a later one winning key by key:
 
 | File | Holds |
 | --- | --- |
 | `params/driver_manager_params.yaml` (`params_file:=`) | what every model shares: the sensor monitor's period and timeouts |
 | `params/models/<robot_model>.yaml` | everything that is one robot's: protocol, addresses, velocity scaling, monitor topics |
+| `params/models/<robot_model>/<source>.yaml` | a **lidar source** other than the model's own (`[sensor.lidar] source`; `mid360`, `mid360s` and `robosense` are the models' own and have no file). `m20/seyond.yaml` sets `monitor_imu_topic: iv_imu1`, the IMU Point-LIO then runs on in place of `/IMU` |
 
-A missing `robot_model` is read as `g23` with a warning. **A model with no file is refused**: on the
-code defaults (telemetry `0.0.0.0:50012`, every scale 1.0) the node would bind, look healthy and
-never hear the controller. `ros2 run` applies only those defaults, unless given `--params-file`.
+A missing `robot_model` is read as `g23` with a warning. **A model or a lidar source
+with no file is refused**: on the code defaults (telemetry `0.0.0.0:50012`, every scale 1.0) the
+node would bind, look healthy and never hear the controller. `ros2 run` applies only those defaults, unless given `--params-file`.
 
 The YAML key is a bare `/**`: rclrs does not expand `/**/driver_manager`, which silently matches
 nothing.
@@ -290,7 +291,7 @@ glance:
 | `telemetry` | datagrams on the telemetry socket | `NO DATA` (never), `OK`, `STALE` (none for `monitor_telemetry_timeout`) |
 | `command` | sends on the command socket | `IDLE` (nothing sent for `monitor_command_idle`: normal while nobody drives), `OK`, `ERROR` (a send failed within the last 2 s, e.g. ICMP port unreachable). UDP has no ack, so the controller can never be shown as down from this side |
 | `lidar` | `monitor_lidar_topic` (G23: `livox/lidar` CustomMsg; M20: `pointlio/body_cloud` PointCloud2, see below; `monitor_lidar_type` `livox` / `pointcloud2` picks the message type) | `NO DATA`, `OK`, `STALE` (`monitor_lidar_timeout`) |
-| `imu` | `monitor_imu_topic` (`sensor_msgs/Imu`; G23: `livox/imu`, the MID360's; M20: the vendor's `/IMU`) | `NO DATA`, `OK`, `STALE` (`monitor_imu_timeout`). Its own row, not part of `lidar`, because the two stop independently (separate UDP ports on the MID360, separate sources on the M20) |
+| `imu` | `monitor_imu_topic` (`sensor_msgs/Imu`; G23: `livox/imu`, the MID360's; M20: the vendor's `/IMU`, or `iv_imu1` with the `seyond` source) | `NO DATA`, `OK`, `STALE` (`monitor_imu_timeout`). Its own row, not part of `lidar`, because the two stop independently (separate UDP ports on the MID360, separate sources on the M20) |
 | `cam_front` / `cam_rear` | `front/image_raw/compressed` / `rear/image_raw/compressed` from `syncai_camera_feeder` | `NO DATA`, `OK`, `STALE` (`monitor_camera_timeout`) |
 
 Rates are counts over the last 2 s. A change of status is logged the moment it happens (checked

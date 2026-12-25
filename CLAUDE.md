@@ -72,7 +72,9 @@ The module map and the thread table are in the README, "Architecture". The rules
   ROS message type). New packet logic goes there, with unit tests.
 - **A parameter is undeclared when its handle drops**, so each robot's parameters struct is kept for
   the node's life. Only the running robot's are declared; a new robot-specific key goes in the model
-  file, not in `driver_manager_params.yaml`.
+  file, not in `driver_manager_params.yaml`. What changes with the lidar (the monitor's IMU topic
+  follows the one Point-LIO runs on) goes in `params/models/<robot_model>/<source>.yaml`;
+  `OWN_LIDARS` in the launch, the models' own, have none.
 - The M20's vendor stack has no namespace: `/BATTERY_DATA` and `/IMU` are the only absolute names.
 - Unit tests are in a `tests/` directory beside their module, one file each, included with
   `#[cfg(test)] #[path = "tests/<module>.rs"] mod tests;` (a child module, so it reaches private

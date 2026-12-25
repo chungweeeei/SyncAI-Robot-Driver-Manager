@@ -62,6 +62,34 @@ def model_params_file(model: str) -> str:
     return path
 
 
+# The [sensor.lidar] source values that are a robot model's own lidar: its params are the model's
+# file, so there is no <source>.yaml over it. bringup.launch.py checks the value against the model.
+OWN_LIDARS = ("mid360", "mid360s", "robosense")
+
+
+def read_lidar_source(config_path: str) -> str:
+    """[sensor.lidar] source: empty is the model's own lidar (OWN_LIDARS), anything else names
+    params/models/<model>/<source>.yaml, laid over the model's file."""
+    config = configparser.ConfigParser()
+    config.read(config_path)
+    source = config.get("sensor.lidar", "source", fallback="").strip().lower()
+    return "" if source in OWN_LIDARS else source
+
+
+def source_params_file(model: str, source: str) -> str:
+    """params/models/<model>/<source>.yaml; raises when missing, as the model's file does."""
+    path = os.path.join(
+        get_package_share_directory("syncai_driver_manager"), "params", "models", model,
+        f"{source}.yaml",
+    )
+    if not os.path.isfile(path):
+        raise RuntimeError(
+            f"robot_model '{model}', lidar source '{source}' has no params/models/{model}/"
+            f"{source}.yaml in syncai_driver_manager; add one or fix the INI"
+        )
+    return path
+
+
 def launch_setup(context, *args, **kwargs):
     # LaunchConfiguration values only resolve inside an OpaqueFunction, and we
     # need the resolved robot_id here to namespace the node.
@@ -69,6 +97,10 @@ def launch_setup(context, *args, **kwargs):
     robot_id = read_system_key(config_path, "robot_id", FALLBACK_ROBOT_ID)
 
     robot_model = read_system_key(config_path, "robot_model", DEFAULT_ROBOT_MODEL).lower()
+    parameters = [LaunchConfiguration("params_file"), model_params_file(robot_model)]
+    lidar_source = read_lidar_source(config_path)
+    if lidar_source:
+        parameters.append(source_params_file(robot_model, lidar_source))
 
     # No `name=`: the node is constructed as "driver_manager", and the params
     # file uses a bare /** key (rclrs does not expand /**/driver_manager-style
@@ -78,7 +110,7 @@ def launch_setup(context, *args, **kwargs):
         executable="driver_manager_node",
         namespace=robot_id,
         output="screen",
-        parameters=[LaunchConfiguration("params_file"), model_params_file(robot_model)],
+        parameters=parameters,
     )
 
     return [driver_manager_node]
