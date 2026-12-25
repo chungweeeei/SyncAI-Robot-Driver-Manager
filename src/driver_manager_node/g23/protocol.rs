@@ -19,7 +19,7 @@
 
 use std::fmt;
 
-use super::super::battery::{Battery, ChargeState};
+use super::super::battery::{Battery, ChargeState, is_reported, mean_temperature};
 use super::super::driver::{ESTOP_KEY, VelocityGains};
 
 /// Number of values in each JOINT_* section (quadruped: 4 legs x 3 DOF)
@@ -319,24 +319,11 @@ impl SectionParser<'_> {
         // As lenient as the reference implementation (strtod): an unparsable field becomes 0
         // rather than dropping the whole packet
         let value = |i: usize| self.tokens[i].parse::<f32>().unwrap_or(0.0);
-        // bms.rs sends 0.0 for a sensor it has not read yet, so 0.0 means "missing" here
-        let present = |v: f32| v.is_finite() && v != 0.0;
-
-        // A plain mean would be dragged toward zero by a missing thermistor
-        let temps: Vec<f32> = [value(7), value(8)]
-            .into_iter()
-            .filter(|&t| present(t))
-            .collect();
-        let temperature = if temps.is_empty() {
-            f32::NAN
-        } else {
-            temps.iter().sum::<f32>() / temps.len() as f32
-        };
 
         let cells = (got >= BMS_FULL_VALUES).then(|| {
             std::array::from_fn(|i| {
                 let v = value(BMS_CELL_FIRST + i);
-                if present(v) { v } else { f32::NAN }
+                if is_reported(v) { v } else { f32::NAN }
             })
         });
 
@@ -345,7 +332,7 @@ impl SectionParser<'_> {
             voltage: value(1),
             current,
             soc: value(3),
-            temperature,
+            temperature: mean_temperature([value(7), value(8)]),
             charge_state: ChargeState::from_current(current),
             cells,
             charge: None,

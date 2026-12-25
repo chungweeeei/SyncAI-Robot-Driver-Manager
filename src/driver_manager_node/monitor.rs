@@ -10,8 +10,8 @@ use ros_env::livox_ros_driver2::msg::CustomMsg;
 use ros_env::sensor_msgs::msg::{CompressedImage, Imu, PointCloud2};
 
 use super::concurrency::BackgroundThread;
-use super::health::{self, SensorHealth, Status, Thresholds};
-use super::parameters::LidarMsgType;
+use super::health::{self, Camera, SensorHealth, Status, Thresholds};
+use super::parameters::{LidarMsgType, LidarTopics};
 use super::safety::SafetyLock;
 
 // Statuses are re-evaluated this often, so a transition is logged within half a second of the
@@ -19,16 +19,9 @@ use super::safety::SafetyLock;
 const EVALUATE_PERIOD: Duration = Duration::from_millis(500);
 const SLEEP_STEP: Duration = Duration::from_millis(100);
 
-/// Where the monitor's lidar comes from (`monitor_lidar_*` / `monitor_imu_topic`)
-pub struct LidarTopics {
-    pub cloud: Arc<str>,
-    pub cloud_type: LidarMsgType,
-    pub imu: Arc<str>,
-}
-
 /// The lidar and camera topics, subscribed only to count them: nothing here uses their data.
 ///
-/// One worker of their own, so the camera's 30 Hz JPEGs and the lidar IMU's 200 Hz never queue
+/// One worker of their own, so the cameras' JPEGs and the lidar IMU's 200 Hz never queue
 /// behind cmd_vel or a service. Every subscription is best-effort, which matches both a
 /// reliable and a best-effort publisher. Which lidar topics, and why, is each robot's params
 /// file's (`params/models/<robot_model>.yaml`).
@@ -38,7 +31,7 @@ pub struct SensorSubscriptions {
     /// subscribed
     _lidar_cloud: Box<dyn Any>,
     _lidar_imu: WorkerSubscription<Imu, Arc<SensorHealth>>,
-    _camera: WorkerSubscription<CompressedImage, Arc<SensorHealth>>,
+    _cameras: [WorkerSubscription<CompressedImage, Arc<SensorHealth>>; 2],
 }
 
 impl SensorSubscriptions {
@@ -74,12 +67,21 @@ impl SensorSubscriptions {
                 lidar.imu.sensor_data_qos(),
                 |health: &mut Arc<SensorHealth>, _msg: Imu| health.record_lidar_imu(),
             )?,
-            _camera: worker.create_subscription(
-                "image_raw/compressed".sensor_data_qos(),
-                |health: &mut Arc<SensorHealth>, msg: CompressedImage| {
-                    health.record_camera(msg.data.len());
-                },
-            )?,
+            // syncai_camera_feeder runs one node per camera, each in its own namespace
+            _cameras: [
+                worker.create_subscription(
+                    "front/image_raw/compressed".sensor_data_qos(),
+                    |health: &mut Arc<SensorHealth>, msg: CompressedImage| {
+                        health.record_camera(Camera::Front, msg.data.len());
+                    },
+                )?,
+                worker.create_subscription(
+                    "rear/image_raw/compressed".sensor_data_qos(),
+                    |health: &mut Arc<SensorHealth>, msg: CompressedImage| {
+                        health.record_camera(Camera::Rear, msg.data.len());
+                    },
+                )?,
+            ],
             _worker: worker,
         })
     }

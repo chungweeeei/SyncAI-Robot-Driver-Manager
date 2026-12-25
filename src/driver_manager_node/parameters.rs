@@ -6,15 +6,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::health::Thresholds;
-use super::monitor::LidarTopics;
 
-/// `robot_protocol`: which robot this node drives, `"g23"` (default), `"m20"` or `"lite3"`. Read-only and
-/// declared first, because it decides everything else that exists: which `RobotDriver`, which
-/// sockets and threads, and which parameters.
+/// `robot_protocol`: which robot this node drives, `"g23"` (default), `"m20"` or `"lite3"`.
+/// Read-only and declared first, because it decides everything else that exists: which
+/// `RobotDriver`, which sockets and threads, and which parameters.
 ///
-/// Only the robot's own parameters are declared (`g23::parameters` or `m20::parameters`), so
-/// `ros2 param list` on an M20 shows no `telemetry_*` / `command_*` / `scale_*` and on a G23 no
-/// `motion_host_*` / `max_*` / `cmd_timeout` / `battery_topic`. A parameter is undeclared when
+/// Only the robot's own parameters are declared (its `parameters.rs`), so `ros2 param list` on
+/// an M20 shows no `telemetry_*` / `command_*` / `scale_*`. A parameter is undeclared when
 /// its handle drops, which is why every parameters struct is kept for the node's life even
 /// when it is read only once.
 pub struct RobotProtocol {
@@ -83,6 +81,13 @@ impl FromStr for LidarMsgType {
     }
 }
 
+/// Where the monitor's lidar comes from (`monitor_lidar_*` / `monitor_imu_topic`)
+pub struct LidarTopics {
+    pub cloud: Arc<str>,
+    pub cloud_type: LidarMsgType,
+    pub imu: Arc<str>,
+}
+
 /// The sensor monitor's report period, per-stream timeouts (seconds) and the lidar topics it
 /// counts. Read once when the monitor starts, so they are read-only.
 ///
@@ -132,7 +137,7 @@ impl MonitorParameters {
             camera_timeout: seconds(
                 "monitor_camera_timeout",
                 1.0,
-                "seconds without image_raw/compressed before the camera reads STALE",
+                "seconds without an image from a camera before that camera reads STALE",
             )?,
             command_idle: seconds(
                 "monitor_command_idle",
@@ -186,7 +191,7 @@ impl MonitorParameters {
     }
 }
 
-// What the three parameter sets declare the same way. All read-only: each is read once, to
+// What the parameter sets declare the same way. All read-only: each is read once, to
 // open a socket or start a thread, and changing it afterwards would do nothing.
 
 pub fn read_only_text(

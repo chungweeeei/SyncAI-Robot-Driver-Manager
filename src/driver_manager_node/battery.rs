@@ -55,6 +55,21 @@ impl ChargeState {
     }
 }
 
+/// Whether a BMS reading was taken at all: both robots send 0 for a sensor not read yet
+pub fn is_reported(value: f32) -> bool {
+    value.is_finite() && value != 0.0
+}
+
+/// Mean of the thermistors that reported a value (a plain mean would be dragged toward zero by a
+/// missing one), NaN if none did
+pub fn mean_temperature(readings: impl IntoIterator<Item = f32>) -> f32 {
+    let temps: Vec<f32> = readings.into_iter().filter(|&t| is_reported(t)).collect();
+    if temps.is_empty() {
+        return f32::NAN;
+    }
+    temps.iter().sum::<f32>() / temps.len() as f32
+}
+
 /// `battery_state`, reliable depth 10 (the C++ version's QoS). Created by the G23's telemetry
 /// publishers and by the M20's battery forwarder, so both robots publish the same topic with
 /// the same QoS: `syncai_robot_state` and charge.xml's `WaitForCharging` read it.

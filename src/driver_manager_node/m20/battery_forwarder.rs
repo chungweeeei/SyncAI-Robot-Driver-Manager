@@ -87,7 +87,7 @@ impl Forwarder {
             log_info!(
                 &self.logger,
                 "[M20Battery] First reading: {} of {} packs, soc {:.1}%, {:.2} V, {:.2} A",
-                packs.iter().filter(|p| p.voltage > 0).count(),
+                packs.iter().filter(|p| p.is_present()).count(),
                 packs.len(),
                 battery.soc,
                 battery.voltage,

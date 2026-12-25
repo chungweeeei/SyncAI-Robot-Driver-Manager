@@ -13,7 +13,7 @@ use std::sync::Arc;
 use rclrs::*;
 
 use super::concurrency::BackgroundThread;
-use super::driver::{RobotDriver, VelocityGains};
+use super::driver::{Robot, RobotDriver, VelocityGains};
 use super::health::SensorHealth;
 use command::CommandLink;
 use parameters::{G23Parameters, VelocityScale};
@@ -33,17 +33,14 @@ pub struct G23Driver {
 
 /// What a G23 keeps alive besides its driver: the telemetry thread (which owns the telemetry
 /// socket and the publishers) and the endpoint parameters, which are undeclared when dropped.
-pub struct Background {
+struct Background {
     _telemetry: BackgroundThread,
     _parameters: G23Parameters,
 }
 
 /// Declares the G23's parameters, opens both sockets and starts the telemetry thread. Any
 /// failure is returned with nothing left running.
-pub fn open(
-    node: &Node,
-    health: &Arc<SensorHealth>,
-) -> Result<(Arc<G23Driver>, Background), Box<dyn Error>> {
+pub fn open(node: &Node, health: &Arc<SensorHealth>) -> Result<Robot, Box<dyn Error>> {
     let scale = VelocityScale::declare(node)?;
     let parameters = G23Parameters::declare(node)?;
 
@@ -60,16 +57,10 @@ pub fn open(
         telemetry_socket.local_addr().unwrap_or(telemetry_addr),
         command_addr,
     );
-    let gains = scale.gains();
     log_info!(
         node.logger(),
-        "[DriverManagerNode] Speed scales F: {:.2}, B: {:.2}, L: {:.2}, R: {:.2}, TL: {:.2}, TR: {:.2}",
-        gains.forward,
-        gains.backward,
-        gains.left,
-        gains.right,
-        gains.angular_left,
-        gains.angular_right,
+        "[DriverManagerNode] Speed scales {}",
+        scale.gains(),
     );
 
     let driver = Arc::new(G23Driver {
@@ -87,10 +78,10 @@ pub fn open(
 
     Ok((
         driver,
-        Background {
+        Box::new(Background {
             _telemetry: telemetry,
             _parameters: parameters,
-        },
+        }),
     ))
 }
 
@@ -126,21 +117,15 @@ impl RobotDriver for G23Driver {
 
     fn set_speed_scale(&self, gains: VelocityGains) -> bool {
         let success = self.scale.set(gains);
-        let now = self.scale.gains();
         log_info!(
             &self.logger,
-            "[SetSpeedScale] Speed scales {}: F: {:.2}, B: {:.2}, L: {:.2}, R: {:.2}, TL: {:.2}, TR: {:.2}",
+            "[SetSpeedScale] Speed scales {}: {}",
             if success {
                 "updated"
             } else {
                 "partially rejected (must be >= 0.0)"
             },
-            now.forward,
-            now.backward,
-            now.left,
-            now.right,
-            now.angular_left,
-            now.angular_right,
+            self.scale.gains(),
         );
         success
     }

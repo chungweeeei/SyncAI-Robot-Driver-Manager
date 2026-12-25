@@ -30,37 +30,15 @@ DEFAULT_ROBOT_MODEL = "g23"
 logger = launch_logging.get_logger("driver_manager.launch")
 
 
-def read_robot_id(config_path: str) -> str:
-    config = configparser.ConfigParser()
-    if not config.read(config_path):
-        logger.warning(
-            f"System config '{config_path}' not found; "
-            f"falling back to robot_id '{FALLBACK_ROBOT_ID}'"
-        )
-        return FALLBACK_ROBOT_ID
-
-    robot_id = config.get("system", "robot_id", fallback="").strip()
-    if not robot_id:
-        logger.warning(
-            f"No [system] robot_id in '{config_path}'; "
-            f"falling back to '{FALLBACK_ROBOT_ID}'"
-        )
-        return FALLBACK_ROBOT_ID
-
-    return robot_id
-
-
-def read_robot_model(config_path: str) -> str:
-    """[system] robot_model of the INI, `g23` when the key (or the file) is missing."""
+def read_system_key(config_path: str, key: str, default: str) -> str:
+    """[system] <key> of the INI, `default` (with a warning) when the key or the file is missing."""
     config = configparser.ConfigParser()
     config.read(config_path)
-    model = config.get("system", "robot_model", fallback="").strip().lower()
-    if not model:
-        logger.warning(
-            f"No [system] robot_model in '{config_path}'; reading it as '{DEFAULT_ROBOT_MODEL}'"
-        )
-        return DEFAULT_ROBOT_MODEL
-    return model
+    value = config.get("system", key, fallback="").strip()
+    if not value:
+        logger.warning(f"No [system] {key} in '{config_path}'; reading it as '{default}'")
+        return default
+    return value
 
 
 def model_params_file(model: str) -> str:
@@ -116,13 +94,10 @@ def launch_setup(context, *args, **kwargs):
     # LaunchConfiguration values only resolve inside an OpaqueFunction, and we
     # need the resolved robot_id here to namespace the node.
     config_path = LaunchConfiguration("system_config").perform(context)
-    robot_id = read_robot_id(config_path)
+    robot_id = read_system_key(config_path, "robot_id", FALLBACK_ROBOT_ID)
 
-    params_file = LaunchConfiguration("params_file")
-    parameters = [params_file]
-
-    robot_model = read_robot_model(config_path)
-    parameters.append(model_params_file(robot_model))
+    robot_model = read_system_key(config_path, "robot_model", DEFAULT_ROBOT_MODEL).lower()
+    parameters = [LaunchConfiguration("params_file"), model_params_file(robot_model)]
     lidar_source = read_lidar_source(config_path)
     if lidar_source:
         parameters.append(source_params_file(robot_model, lidar_source))

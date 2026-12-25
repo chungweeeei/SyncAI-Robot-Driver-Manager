@@ -13,24 +13,23 @@ use std::sync::Arc;
 
 use rclrs::*;
 
+use super::driver::Robot;
 use super::health::SensorHealth;
 use battery_forwarder::M20BatteryForwarder;
 use link::{DriverStatusOutput, M20Link};
 use parameters::M20Parameters;
 
-/// What an M20 keeps alive besides its link: the battery forwarder (the link's own receive thread
-/// publishes `charge_status` and `driver_status`) and its parameters, which are undeclared when dropped.
-pub struct Background {
+/// What an M20 keeps alive besides its link: the battery forwarder (the link's own receive
+/// thread publishes `charge_status` and `driver_status`) and its parameters, which are
+/// undeclared when dropped.
+struct Background {
     _battery: M20BatteryForwarder,
     _parameters: M20Parameters,
 }
 
 /// Declares the M20's parameters, opens the link (the driver) and starts the battery forwarder.
 /// Any failure is returned with nothing left running.
-pub fn open(
-    node: &Node,
-    health: &Arc<SensorHealth>,
-) -> Result<(Arc<M20Link>, Background), Box<dyn Error>> {
+pub fn open(node: &Node, health: &Arc<SensorHealth>) -> Result<Robot, Box<dyn Error>> {
     let parameters = M20Parameters::declare(node)?;
     let config = parameters.config()?;
     // BasicStatus.Charge, published by the link's receive thread on each change. Reliable +
@@ -74,9 +73,9 @@ pub fn open(
 
     Ok((
         Arc::new(link),
-        Background {
+        Box::new(Background {
             _battery: battery,
             _parameters: parameters,
-        },
+        }),
     ))
 }

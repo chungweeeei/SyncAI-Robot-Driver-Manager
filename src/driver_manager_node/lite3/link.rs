@@ -1,25 +1,21 @@
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rclrs::*;
 
-use super::super::LOG_THROTTLE;
-use super::super::concurrency::{BackgroundThread, lock};
+use super::super::concurrency::BackgroundThread;
 use super::super::driver::RobotDriver;
 use super::super::health::SensorHealth;
-use super::super::udp::{self, RECV_TIMEOUT};
+use super::super::udp::{self, CommandSocket, RECV_TIMEOUT};
+use super::super::velocity_hold::{SEND_PERIOD, VelocityHold};
 use super::protocol as lite3;
 
-// The robot stops by itself 250 ms after its last motion command; 20 Hz is its asked-for rate
-const SEND_PERIOD: Duration = Duration::from_millis(50);
 // The robot asks for >= 2 Hz; 5 Hz survives two lost datagrams
 const HEARTBEAT_PERIOD: Duration = Duration::from_millis(200);
-// UDP is lossy and a lost stop leaves the robot walking, so every stop goes out this many times
-const STOP_REPEATS: u8 = 3;
 
 /// Where the Lite3 is, where it reports to, and how long a cmd_vel is held (`Lite3Parameters`)
 #[derive(Debug, Clone, Copy)]
@@ -34,8 +30,8 @@ pub struct Lite3Config {
 ///
 /// Two threads, as the M20's link:
 /// * `lite3_send` (20 Hz): the heartbeat, navigation mode once after the first one (velocity
-///   commands are taken only in it), and the newest cmd_vel re-sent while younger than
-///   `cmd_timeout`, then zero `STOP_REPEATS` times.
+///   commands are taken only in it), and the newest cmd_vel (`VelocityHold`). The robot also
+///   stops by itself 250 ms after its last motion command.
 /// * `lite3_recv`: counts every state datagram for the monitor's telemetry row. Not parsed yet.
 pub struct Lite3Link {
     shared: Arc<Shared>,
@@ -45,25 +41,10 @@ pub struct Lite3Link {
 }
 
 struct Shared {
-    socket: UdpSocket,
-    config: Lite3Config,
-    axis: Mutex<AxisState>,
+    command: CommandSocket,
+    velocity: VelocityHold,
     health: Arc<SensorHealth>,
     logger: Logger,
-}
-
-#[derive(Debug, Default)]
-struct AxisState {
-    velocity: Option<Velocity>,
-    stops_left: u8,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Velocity {
-    x: f64,
-    y: f64,
-    yaw: f64,
-    received: Instant,
 }
 
 impl Lite3Link {
@@ -72,16 +53,20 @@ impl Lite3Link {
         health: Arc<SensorHealth>,
         logger: Logger,
     ) -> io::Result<Self> {
-        let socket = udp::connect(config.target)?;
+        let command = CommandSocket::connect(
+            config.target,
+            Arc::clone(&health),
+            logger.clone(),
+            "[Lite3]",
+        )?;
         let state_socket = UdpSocket::bind(config.state_addr)?;
         state_socket.set_read_timeout(Some(RECV_TIMEOUT))?;
         // The address actually bound: a configured port 0 is an ephemeral one
         let state_addr = state_socket.local_addr()?;
 
         let shared = Arc::new(Shared {
-            socket,
-            config,
-            axis: Mutex::new(AxisState::default()),
+            command,
+            velocity: VelocityHold::new(config.cmd_timeout),
             health,
             logger,
         });
@@ -102,7 +87,7 @@ impl Lite3Link {
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.shared.socket.local_addr()
+        self.shared.command.socket.local_addr()
     }
 
     pub fn state_addr(&self) -> SocketAddr {
@@ -113,12 +98,7 @@ impl Lite3Link {
 /// The Lite3 behind the ROS interface: stand / lie down (one toggle), ESTOP and cmd_vel
 impl RobotDriver for Lite3Link {
     fn set_velocity(&self, vx: f64, vy: f64, wz: f64) {
-        self.shared.axis().velocity = Some(Velocity {
-            x: vx,
-            y: vy,
-            yaw: wz,
-            received: Instant::now(),
-        });
+        self.shared.velocity.set([vx, vy, wz]);
     }
 
     /// The current cmd_vel and its trailing stops are dropped and one zero sent first, so the
@@ -130,7 +110,7 @@ impl RobotDriver for Lite3Link {
                 "Motion key '{key}' is not supported on the Lite3 (0 / 2 stand-sit toggle, 4 ESTOP)"
             )
         })?;
-        *self.shared.axis() = AxisState::default();
+        self.shared.velocity.clear();
         for packet in lite3::velocity_commands(0.0, 0.0, 0.0) {
             self.shared.send(&packet);
         }
@@ -154,20 +134,8 @@ impl RobotDriver for Lite3Link {
 }
 
 impl Shared {
-    fn axis(&self) -> MutexGuard<'_, AxisState> {
-        lock(&self.axis)
-    }
-
     fn send(&self, packet: &[u8]) {
-        let result = self.socket.send(packet);
-        self.health.record_command(result.is_ok());
-        if let Err(e) = result {
-            log_warn!(
-                self.logger.throttle(LOG_THROTTLE),
-                "[Lite3] send to {} failed: {e}",
-                self.config.target,
-            );
-        }
+        self.command.send(packet, "command");
     }
 
     fn send_loop(&self, running: &AtomicBool) {
@@ -186,23 +154,10 @@ impl Shared {
                 }
             }
 
-            // Decided under the lock, sent outside it, so cmd_vel never waits on a send
-            let packets = {
-                let mut axis = self.axis();
-                match axis.velocity {
-                    Some(v) if now.duration_since(v.received) <= self.config.cmd_timeout => {
-                        axis.stops_left = STOP_REPEATS;
-                        Some(lite3::velocity_commands(v.x, v.y, v.yaw))
-                    }
-                    _ if axis.stops_left > 0 => {
-                        axis.stops_left -= 1;
-                        Some(lite3::velocity_commands(0.0, 0.0, 0.0))
-                    }
-                    _ => None,
+            if let Some([vx, vy, wz]) = self.velocity.next(now) {
+                for packet in lite3::velocity_commands(vx, vy, wz) {
+                    self.send(&packet);
                 }
-            };
-            for packet in packets.iter().flatten() {
-                self.send(packet);
             }
 
             thread::sleep(SEND_PERIOD);
@@ -214,22 +169,14 @@ impl Shared {
         let mut heard_from: Option<SocketAddr> = None;
 
         while running.load(Ordering::Relaxed) {
-            match socket.recv_from(&mut buf) {
-                Ok((_, from)) => {
-                    self.health.record_telemetry(from, false);
-                    if heard_from != Some(from) {
-                        log_info!(&self.logger, "[Lite3] state reports from {from}");
-                        heard_from = Some(from);
-                    }
-                }
-                Err(e) if udp::is_timeout(&e) => {}
-                Err(e) => {
-                    log_warn!(
-                        self.logger.throttle(LOG_THROTTLE),
-                        "[Lite3] state receive failed: {e}"
-                    );
-                    thread::sleep(RECV_TIMEOUT);
-                }
+            let Some((_, from)) = udp::receive(socket, &mut buf, &self.logger, "[Lite3] state")
+            else {
+                continue;
+            };
+            self.health.record_telemetry(from, false);
+            if heard_from != Some(from) {
+                log_info!(&self.logger, "[Lite3] state reports from {from}");
+                heard_from = Some(from);
             }
         }
     }

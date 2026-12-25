@@ -1,25 +1,16 @@
 use std::io;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use rclrs::*;
 
-use super::super::LOG_THROTTLE;
 use super::super::health::SensorHealth;
-use super::super::udp;
+use super::super::udp::CommandSocket;
 use super::protocol;
 
-/// Sends ASCII commands to the gait controller.
-///
-/// UDP has no acknowledgement: a successful `send` only means the datagram reached the kernel,
-/// not that the controller received it. A dropped command is simply lost: nothing retries it
-/// and nothing notices. Every send, and every local failure, is counted in `health` for the
-/// monitor's command row.
+/// Sends ASCII commands to the gait controller, once each and unacknowledged (`CommandSocket`)
 pub struct CommandLink {
-    socket: UdpSocket,
-    target: SocketAddr,
-    health: Arc<SensorHealth>,
-    logger: Logger,
+    socket: CommandSocket,
 }
 
 impl CommandLink {
@@ -29,10 +20,7 @@ impl CommandLink {
         logger: Logger,
     ) -> io::Result<Self> {
         Ok(Self {
-            socket: udp::connect(target)?,
-            target,
-            health,
-            logger,
+            socket: CommandSocket::connect(target, health, logger, "[Command]")?,
         })
     }
 
@@ -58,16 +46,7 @@ impl CommandLink {
     }
 
     fn send(&self, command: &str) {
-        let result = self.socket.send(command.as_bytes());
-        self.health.record_command(result.is_ok());
-        if let Err(e) = result {
-            log_warn!(
-                self.logger.throttle(LOG_THROTTLE),
-                "[Command] send {:?} to {} failed: {e}",
-                command.trim_end(),
-                self.target,
-            );
-        }
+        self.socket.send(command.as_bytes(), command.trim_end());
     }
 }
 

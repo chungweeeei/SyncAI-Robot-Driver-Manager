@@ -16,10 +16,10 @@
 /**:
   ros__parameters:
     # --- Sensor monitor (the status table on stdout) ---
-    # The node prints one table of telemetry / command / lidar / imu / camera
-    # every monitor_report_period seconds, and logs a WARN the moment a stream
+    # The node prints one table of telemetry / command / lidar / imu / cam_front
+    # / cam_rear every monitor_report_period seconds, and logs a WARN the moment a stream
     # goes quiet for longer than its timeout (an INFO when it recovers). 5 s
-    # keeps the pane readable and the multilog small (~7 lines per report)
+    # keeps the pane readable and the multilog small (~8 lines per report)
     # while still being the first thing an engineer sees when attaching.
     monitor_report_period: 5.0
     # Timeouts are a few periods of each stream's nominal rate, so one late
@@ -28,7 +28,8 @@
     #   lidar      the G23's MID360 cloud at 10 Hz (5 periods)         -> 0.5 s
     #   imu        the G23's MID360 IMU at 200 Hz (40 periods; still
     #              10 periods of a 50 Hz IMU)                          -> 0.2 s
-    #   camera     camera_feeder's image_raw/compressed at 30 Hz       -> 1.0 s
+    #   camera     camera_feeder's front/ and rear/image_raw/compressed
+    #              at 10 Hz, one row each                              -> 1.0 s
     # The M20's rows read Point-LIO's body_cloud and the vendor's /IMU, whose
     # rate is unmeasured; if either is slower, set its timeout in
     # params/models/m20.yaml.

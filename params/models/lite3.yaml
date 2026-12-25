@@ -4,7 +4,7 @@
 # silently ignored.
 /**:
   ros__parameters:
-    # The Lite3's high-level UDP commands (workspace docs/lite3_udp_api.md).
+    # The Lite3's high-level UDP commands.
     # Behind the same ROS interface only motion keys "0" / "2" (both the
     # stand-sit TOGGLE: the robot's state is not read yet), "4" (soft ESTOP)
     # and cmd_vel reach the robot; every other key, set_policy_mode and

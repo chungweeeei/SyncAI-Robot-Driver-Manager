@@ -9,7 +9,7 @@
 //! battery: what `syncai_robot_state` and charge.xml's `WaitForCharging` want is "the robot's
 //! battery", not a pack.
 
-use super::super::battery::{Battery, ChargeState};
+use super::super::battery::{Battery, ChargeState, mean_temperature};
 
 /// One pack of `/BATTERY_DATA`, in the BMS's raw units (`BatteryDataValue.msg`)
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -30,7 +30,7 @@ pub struct PackReading<'a> {
 
 impl PackReading<'_> {
     /// A pack slot with no pack in it reads all zeros; 0 V is never a real pack's voltage
-    fn is_present(&self) -> bool {
+    pub fn is_present(&self) -> bool {
         self.voltage > 0
     }
 
@@ -86,22 +86,11 @@ pub fn combine(packs: &[PackReading]) -> Option<Battery> {
         present.iter().map(|p| p.level()).sum::<f32>() / count
     };
 
-    let temps: Vec<f32> = present
-        .iter()
-        .flat_map(|p| p.temperatures.iter().copied())
-        .filter(|t| t.is_finite() && *t != 0.0)
-        .collect();
-    let temperature = if temps.is_empty() {
-        f32::NAN
-    } else {
-        temps.iter().sum::<f32>() / temps.len() as f32
-    };
-
     Some(Battery {
         voltage,
         current,
         soc,
-        temperature,
+        temperature: mean_temperature(present.iter().flat_map(|p| p.temperatures.iter().copied())),
         charge_state: ChargeState::from_current(current),
         // The packs report no cell voltages
         cells: None,

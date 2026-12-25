@@ -1,4 +1,4 @@
-//! DEEP Robotics' Lite3: its high-level UDP commands (workspace `docs/lite3_udp_api.md`) to the
+//! DEEP Robotics' Lite3: its high-level UDP commands to the
 //! motion host, and its state reports counted for the monitor.
 
 pub mod link;
@@ -10,20 +10,13 @@ use std::sync::Arc;
 
 use rclrs::*;
 
+use super::driver::Robot;
 use super::health::SensorHealth;
 use link::Lite3Link;
 use parameters::Lite3Parameters;
 
-/// What a Lite3 keeps alive besides its link: its parameters, undeclared when dropped
-pub struct Background {
-    _parameters: Lite3Parameters,
-}
-
 /// Declares the Lite3's parameters and opens the link (the driver)
-pub fn open(
-    node: &Node,
-    health: &Arc<SensorHealth>,
-) -> Result<(Arc<Lite3Link>, Background), Box<dyn Error>> {
+pub fn open(node: &Node, health: &Arc<SensorHealth>) -> Result<Robot, Box<dyn Error>> {
     let parameters = Lite3Parameters::declare(node)?;
     let config = parameters.config()?;
     let link = Lite3Link::open(config, Arc::clone(health), node.logger().clone())
@@ -37,10 +30,5 @@ pub fn open(
         link.state_addr(),
         config.cmd_timeout.as_secs_f64(),
     );
-    Ok((
-        Arc::new(link),
-        Background {
-            _parameters: parameters,
-        },
-    ))
+    Ok((Arc::new(link), Box::new(parameters)))
 }
