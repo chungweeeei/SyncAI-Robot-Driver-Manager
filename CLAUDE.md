@@ -1,33 +1,25 @@
 # CLAUDE.md
 
-The ROS 2 package `syncai_driver_manager`, written in Rust (`rclrs` 0.8): a UDP bridge between ROS 2
-and the quadruped robot's low-level controller (gait controller). It is a port of
-`~/SyncAI-Robot-Workspace/src/syncai_driver_manager` (C++ / rclcpp), and **its external interface
-must stay identical to the C++ version** (node name, executable name, parameter names, topics,
-message types, QoS, service names): `syncai_robot_state` and `syncai_backend` both depend on it.
-When behaviour is in doubt, the C++ version is authoritative. Deliberate exceptions: the added
-`safety_locked` topic, `set_safety_lock` (`std_srvs/SetBool`), which replaces `reset_safety`, and
-the sensor monitor (subscriptions to the lidar cloud / IMU named by `monitor_lidar_topic` /
-`monitor_imu_topic` and to `image_raw/compressed`, a status table on stdout, nine `monitor_*`
-parameters) — it adds readers only, no published interface — and the M20's docking state, the latched
-`charge_status` (`std_msgs/UInt8`; the docking itself is started by the robot's own DDS service
-`/CHARGE`, which the workspace's `StartCharge` BT node calls directly) and what the M20 says of
-its own health, the latched `driver_status` (`syncai_common/DriverStatus`: motion state, emergency
-stops, fault codes, whether the robot is heard), which `syncai_robot_state` latches ERROR on.
+The ROS 2 package `syncai_driver_manager`, in Rust (`rclrs` 0.8): the UDP bridge between ROS 2 and a
+robot's motion controller (G23, Lynx M20 or Lite3). **`README.md` is the reference** for the ROS
+interface, each robot's protocol, the params files, the threads and the measurements behind the
+values; read the section you are changing and update it in the same change. This file has only what
+an edit needs on top.
 
-**The repo root is the package itself** (`package.xml` and `Cargo.toml` are at the root); the
-Workspace pulls it into `src/syncai_driver_manager` with vcstool (replacing the C++ version).
-`interface.repos` and `.devcontainer/` (including the Dockerfile) are only for developing this repo
-on its own; the Workspace has its own image and does not use them. There is no Makefile or
-docker-compose.
+**The published interface is a contract**: node and executable name, parameters, topics, types, QoS
+and services are read by `syncai_robot_state`, `syncai_behavior_tree`, `syncai_controller` and the
+backend. It came from a C++ node, last in the Workspace's history at
+`95b67f1^:src/syncai_driver_manager`, which settles what the G23 side is meant to do when in doubt.
+
+The repo root is the package. The Workspace imports it into `src/syncai_driver_manager`
+(`dependencies.repos`, branch `dev`) and has its own image; `interface.repos` and `.devcontainer/`
+are only for developing this repo on its own.
 
 ## Build and test
 
 Everything runs in the Dev Container `syncai-ros2-rust` (VS Code Reopen in Container, or
-`devcontainer up --workspace-folder .`). The container's workspace root `/workspace` is the named
-volume `syncai-ros2-rust_workspace` (holding build / install / log and the `src/syncai_common` that
-`postCreateCommand` vcs-imports), and this repo is mounted at `/workspace/src/syncai_driver_manager`.
-The host has no ROS / cargo, and no build output ends up in the host's repo directory.
+`devcontainer up --workspace-folder .`). This repo is mounted at
+`/workspace/src/syncai_driver_manager`; the host has no ROS / cargo.
 
 ```bash
 docker exec syncai-ros2-rust bash -lc 'cd /workspace && colcon build --symlink-install --packages-select syncai_driver_manager'
@@ -53,112 +45,38 @@ docker exec syncai-ros2-rust bash -lc 'cd /workspace/src/syncai_driver_manager &
 
 ## Real-robot safety (important)
 
-- This machine is connected to the real robot: the controller is at `192.168.1.120:50051`, and
-  telemetry is sent to `192.168.1.103:50010`. Other containers such as `robot01` are running ROS
-  next to it (domain 1).
-- When testing, **never send commands to `192.168.1.120`** (cmd_vel / set_motion_key make the robot
-  move). Use loopback: `-p telemetry_recv_ip:=127.0.0.1 -p command_target_ip:=127.0.0.1`, change
-  the ports, and `export ROS_DOMAIN_ID=77` (not 1 or 2).
+- This machine may be connected to a real robot, with `robot01` running this same node beside you
+  (domain 1; 0 on an M20).
+- **Never send to `192.168.1.120`** (the G23's controller, port 50051, and the Lite3's motion host,
+  43893) **or `10.21.31.103`** (the M20's, 30000): the robot moves, and starting the node on an
+  M20's or Lite3's own params file already sends. Always override to loopback (G23
+  `telemetry_recv_ip` + `command_target_ip`, others `motion_host_ip`), and
+  `export ROS_DOMAIN_ID=77` (not 0, 1 or 2).
 - Only *listening* on 50010 to check whether the controller is sending telemetry is safe, but only
   one program can bind it at a time.
 
 ## Architecture (`src/driver_manager_node/`)
 
-`robot_protocol` picks one robot at startup, and everything above the robot is the same for both:
-cmd_vel and the services hold an `Arc<dyn RobotDriver>` and never match on the robot. **A
-robot-specific behaviour goes in that robot's directory, behind the trait; `service.rs` and
-`subscriber.rs` stay robot-agnostic.** A third robot is a new directory with an `open()` and one
-arm in `mod.rs`.
+The module map and the thread table are in the README, "Architecture". The rules:
 
-| File | Responsibility |
-| --- | --- |
-| `mod.rs` | Wiring: `robot_protocol` → that robot's `open()` (its driver + what it keeps alive) → workers / services / monitor. The only match on the robot |
-| `driver.rs` | `trait RobotDriver` (cmd_vel, motion key, policy mode, speed scale, safety-lock support / reset, charging), `VelocityGains`, `ESTOP_KEY` |
-| `service.rs` / `subscriber.rs` | The services and cmd_vel. The safety lock's gating and the responses' wording are here; what is sent, and a refusal's message, are the driver's |
-| `safety.rs` | `SafetyLock` (no automatic trigger; `set_safety_lock` engages / releases it) and its latched `safety_locked` topic |
-| `battery.rs` | `Battery` / `ChargeState`, and the one `battery_state` publisher and message both robots go through |
-| `parameters.rs` | `RobotProtocol` (declared first), `MonitorParameters`, and the declare helpers each robot's set uses |
-| `health.rs` | **Pure** sensor bookkeeping (`SensorHealth`: rates, statuses, the stdout table); unit tested |
-| `monitor.rs` | Lidar / camera subscriptions (counted only) and the `monitor` thread that prints the table |
-| `concurrency.rs` / `udp.rs` | `BackgroundThread` (stop flag, joined on drop), the poison-tolerant `lock`; a connected socket and the receive timeout |
-| `g23/mod.rs` | `G23Driver` (`CommandLink` + `VelocityScale`) and `open()`: two UDP sockets + the telemetry thread |
-| `g23/protocol.rs` | **Pure functions** for the G23's ASCII packets <-> structs; no sockets / Node / ROS message types; unit tested |
-| `g23/command.rs` | `CommandLink`: one method per ASCII command, every send counted in `SensorHealth` |
-| `g23/telemetry.rs` | The receive thread: parses datagrams and publishes `imu` / `motor_states` (+ `_low_rate`) / `battery_state` / `mode` |
-| `g23/parameters.rs` | `G23Parameters` (UDP endpoints, read-only), `VelocityScale` (`MandatoryParameter`, >= 0) |
-| `m20/mod.rs` | `open()`: the link (the driver) + the battery forwarder |
-| `m20/protocol.rs` | **Pure** Lynx M20 functions (16-byte header + JSON, key → `MotionParam`, policy mode → `GaitParam`, cmd_vel → axis ratio); unit tested |
-| `m20/status.rs` | **Pure**: `Report`, what the robot last said of its own health (motion state, HES, fault list, link alive), fed every ASDU; unit tested |
-| `m20/link.rs` | `M20Link` (implements `RobotDriver`): one UDP socket, a send thread (2 Hz heartbeat, 20 Hz axis command with a cmd_vel timeout) and a receive thread (logs `MotionState`, `Gait` and `Charge`; publishes `Charge` on `charge_status` and the `Report` on `driver_status`) |
-| `m20/battery.rs` | **Pure**: the M20's `/BATTERY_DATA` packs combined into one `Battery`; unit tested |
-| `m20/battery_forwarder.rs` | Subscribes `battery_topic` (`drdds/msg/BatteryData`) on its own Worker and publishes `battery_state` |
-| `m20/parameters.rs` | `M20Parameters` (read-only) |
-| `lite3/mod.rs` | `open()`: the link (the driver) |
-| `lite3/protocol.rs` | **Pure** Lite3 functions (`SimpleCMD` / `ComplexCMD` packets, key → code, cmd_vel → three velocity commands); unit tested |
-| `lite3/link.rs` | `Lite3Link` (implements `RobotDriver`): a command socket (send thread: 5 Hz heartbeat, navigation mode, 20 Hz velocity with a cmd_vel timeout) and a bound state socket (receive thread: counted for the monitor only) |
-| `lite3/parameters.rs` | `Lite3Parameters` (read-only) |
-
-**Params files.** `params/driver_manager_params.yaml` holds only what every model shares (the
-monitor's period and timeouts); everything that is one robot's is in
-`params/models/<robot_model>.yaml`, which the launch loads after it (`robot_model` from the INI,
-`g23` when missing). `g23.yaml`: `robot_protocol`, the UDP endpoints, the Livox monitor topics and
-`scale_*`; `m20.yaml`: `robot_protocol`, `motion_host_*`, `max_*`, `cmd_timeout`, `battery_topic`
-and its monitor topics. The launch **refuses a model with no file** (the code defaults would bind
-on `0.0.0.0:50012` with every scale 1.0 and look healthy). A new robot-specific key goes in the
-model files, not the shared one. The files say what constrains an edit (unmeasured, change together
-with X); the measurements behind a value are in the README.
-
-**Only the robot's own parameters are declared.** `robot_protocol` is declared first and picks the
-set, so an M20 has no `telemetry_*` / `command_*` / `scale_*` and a G23 no `motion_host_*` /
-`max_*` / `cmd_timeout` / `battery_topic`. A parameter is undeclared when its handle drops, which
-is why each robot's parameters struct is kept in its `Background` (and the G23's `VelocityScale` in
-its driver).
-
-**The M20** (`robot_protocol: m20`) answers the G23's own calls where it has a meaning for them:
-motion keys "0" / "2" / "4" (ESTOP = `2/22 MotionParam 2`, Soft Emergency Stop; like the G23's,
-the link stays up), `set_policy_mode` 0 / 1 (the Basic / Stair gait, `2/23 GaitParam` 0x1001 /
-0x1003) and `cmd_vel`, and publishes two topics the G23 lacks: the latched `charge_status`
-(`std_msgs/UInt8`, the basic status report's `Charge`, published by the link's receive thread),
-how a docking started on the robot's own `/CHARGE` is followed, and the latched `driver_status`
-(README, "What the M20 says of its own health"). There is no docking call here:
-robot01 never answered the UDP `2/24` (2026-11-30). Every other key and mode, and `set_speed_scale`, answer `success: false`.
-`set_safety_lock` works as on the G23, because the lock is this node's: it sends the M20 nothing
-(there is no M20 counterpart of `RESET_SAFETY`), and on an M20 it also holds `set_policy_mode`
-back, a gait switch being a change in how the robot moves. Its motion host is `10.21.31.103:30000` on its
-internal LAN: **the same real-robot rule applies to it** — test against
-`motion_host_ip:=127.0.0.1`.
-
-**The Lite3** (`robot_protocol: lite3`, workspace `docs/lite3_udp_api.md`): motion keys "0" / "2"
-both send the stand-sit toggle (the state report is not parsed, so nothing knows which it is), "4"
-the soft emergency stop, and cmd_vel the velocity commands in navigation mode (sent at startup and
-after each toggle); everything else answers `success: false`, and no `battery_state` is published.
-Its motion host is `192.168.1.120:43893` — the G23 controller's IP: test against
-`motion_host_ip:=127.0.0.1`.
-
-**`battery_state` is published on both robots**, through one builder
-(`battery::battery_state_msg`): on a G23 from the telemetry's `BMS_V2`, on an M20 from the vendor's
-`/BATTERY_DATA` (two packs combined, `m20/battery.rs`). Keep the two identical in topic, type and
-QoS, since `syncai_robot_state` and charge.xml's `WaitForCharging` read either.
-
-**Names outside `/<robot_id>`.** The M20's vendor stack publishes without a namespace, so
-`/BATTERY_DATA` and the monitor's `/IMU` are absolute: the only such names this node uses. The
-M20's lidar row reads Point-LIO's `pointlio/body_cloud` (relative), not the vendor's
-`/LIDAR/POINTS_UDP` (README, "Sensor status on stdout", has why).
-
-Threads: `cmd_vel` has one rclrs Worker, and the four services share one Worker (equivalent to the
-C++ version's two MutuallyExclusive callback groups; the two workers run in parallel). Telemetry
-has its own `std::thread` on a G23; on an M20, `M20Link` has two (send, receive) instead, and the
-battery forwarder a Worker of its own. The lidar / camera subscriptions have a third Worker, and
-the status table its own `std::thread`; all of them write or read the shared `Arc<SensorHealth>`.
-Every `std::thread` is a `BackgroundThread`. New packet parsing logic goes in the robot's
-`protocol.rs`, with unit tests.
-
-Unit tests live in a `tests/` directory beside the modules they test (`tests/`, `g23/tests/`,
-`m20/tests/`), one file per module, and each module ends with
-`#[cfg(test)] #[path = "tests/<module>.rs"] mod tests;`. They stay unit tests (a child module, so
-`use super::*` reaches private items); the repo-root `tests/` that Cargo uses for integration tests
-is not used, because this crate is bin-only and has no public API to test. The service layer is
-tested against a recording `RobotDriver`, each robot's wire side with a loopback socket.
+- **Everything above `RobotDriver` (`driver.rs`) is robot-agnostic.** `mod.rs` has the only match on
+  the robot; `service.rs` / `subscriber.rs` own the safety lock's gating and the wording of an
+  accepted call, the driver owns what is sent and a refusal's message. A robot-specific behaviour
+  goes in that robot's directory.
+- **A new robot** is a directory whose `open()` returns a `driver::Robot`, an arm in `mod.rs`, a
+  `Protocol` variant and a `params/models/<robot_model>.yaml`.
+- **Shared mechanics are written once**: commands go out through `udp::CommandSocket`, receive loops
+  use `udp::receive`, a robot whose cmd_vel is re-sent uses `velocity_hold::VelocityHold`, and
+  `battery_state` is built only by `battery.rs`. Every `std::thread` is a `BackgroundThread`.
+- **`protocol.rs`, `m20/status.rs`, `m20/battery.rs` and `health.rs` are pure** (no socket, Node or
+  ROS message type). New packet logic goes there, with unit tests.
+- **A parameter is undeclared when its handle drops**, so each robot's parameters struct is kept for
+  the node's life. Only the running robot's are declared; a new robot-specific key goes in the model
+  file, not in `driver_manager_params.yaml`.
+- The M20's vendor stack has no namespace: `/BATTERY_DATA` and `/IMU` are the only absolute names.
+- Unit tests are in a `tests/` directory beside their module, one file each, included with
+  `#[cfg(test)] #[path = "tests/<module>.rs"] mod tests;` (a child module, so it reaches private
+  items). The crate is bin-only, so Cargo's root `tests/` is not used.
 
 ## rclrs pitfalls (all hit in practice)
 
@@ -191,6 +109,5 @@ tested against a recording `RobotDriver`, each robot's wire side with a loopback
   English.
 - `syncai_common` is another repo that vcstool pulls into the container workspace (it is not in this
   repo); change message definitions in SyncAI-Robot-Interface.
-- Known open questions (left as TODOs in the source; need the real robot): the sign of `angular.z`,
-  IMU_RPY units, joint order, and the safety trigger conditions (battery < 20%, JOINT_TEMP
-  overheating).
+- Open questions that need the real robot are TODOs in the source and in the README ("Driving a
+  G23", "Known limitations").
