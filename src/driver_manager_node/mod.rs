@@ -11,6 +11,7 @@ mod safety;
 mod service;
 mod subscriber;
 mod udp;
+mod velocity_hold;
 
 use std::any::Any;
 use std::error::Error;
@@ -20,7 +21,6 @@ use std::time::Duration;
 use rclrs::*;
 
 use concurrency::BackgroundThread;
-use driver::RobotDriver;
 use health::SensorHealth;
 use monitor::SensorSubscriptions;
 use parameters::{MonitorParameters, Protocol, RobotProtocol};
@@ -36,9 +36,8 @@ const LOG_THROTTLE: Duration = Duration::from_secs(1);
 /// The `robot_protocol` parameter picks the robot, and with it the `RobotDriver` behind cmd_vel
 /// and the services: the G23 gait controller (`g23`: two UDP sockets, telemetry in, ASCII
 /// commands out), a DEEP Robotics Lynx M20 (`m20`: one `M20Link`) or a DEEP Robotics Lite3
-/// (`lite3`: one `Lite3Link`). Every socket is opened
-/// during construction; if any fails an error is returned, so the node never comes up
-/// half-connected.
+/// (`lite3`: one `Lite3Link`). Every socket is opened during construction; if any fails an error
+/// is returned, so the node never comes up half-connected.
 ///
 /// Threading. An rclrs Worker is what an rclcpp MutuallyExclusive callback group is, with a
 /// thread of its own: its callbacks run one at a time, and two workers run concurrently.
@@ -62,9 +61,8 @@ pub struct DriverManagerNode {
     // (the G23's telemetry thread, the M20's battery forwarder) go first, so they are stopped
     // before the workers and the node handle are torn down.
     _monitor: BackgroundThread,
-    /// Whatever the robot keeps alive besides its driver (`g23::Background`, `m20::Background`
-    /// or `lite3::Background`), held only to be dropped here. The driver itself is in the cmd_vel and
-    /// services workers.
+    /// Whatever the robot keeps alive besides its driver (`driver::Robot`). The driver itself is
+    /// in the cmd_vel and services workers.
     _robot_background: Box<dyn Any>,
     _sensor_subscriptions: SensorSubscriptions,
     _subscribers: Subscribers,
@@ -83,21 +81,11 @@ impl DriverManagerNode {
         let health = Arc::new(SensorHealth::default());
 
         // The one place that knows which robot this is: everything after it talks to `driver`
-        let (driver, robot_background): (Arc<dyn RobotDriver>, Box<dyn Any>) =
-            match robot_protocol.protocol()? {
-                Protocol::G23 => {
-                    let (driver, background) = g23::open(&node, &health)?;
-                    (driver, Box::new(background))
-                }
-                Protocol::M20 => {
-                    let (driver, background) = m20::open(&node, &health)?;
-                    (driver, Box::new(background))
-                }
-                Protocol::Lite3 => {
-                    let (driver, background) = lite3::open(&node, &health)?;
-                    (driver, Box::new(background))
-                }
-            };
+        let (driver, robot_background) = match robot_protocol.protocol()? {
+            Protocol::G23 => g23::open(&node, &health)?,
+            Protocol::M20 => m20::open(&node, &health)?,
+            Protocol::Lite3 => lite3::open(&node, &health)?,
+        };
 
         let safety = Arc::new(SafetyLock::new(
             safety::create_safety_locked(&node)?,
@@ -109,6 +97,7 @@ impl DriverManagerNode {
             CmdVelContext {
                 driver: Arc::clone(&driver),
                 safety: Arc::clone(&safety),
+                logger: node.logger().clone(),
             },
         )?;
         let services = Services::create(

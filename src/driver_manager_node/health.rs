@@ -141,6 +141,13 @@ pub struct Thresholds {
     pub command_idle: Duration,
 }
 
+/// The robot's cameras, as `syncai_camera_feeder` names them
+#[derive(Debug, Clone, Copy)]
+pub enum Camera {
+    Front,
+    Rear,
+}
+
 /// Every sensor the node watches, shared between the threads that feed it (telemetry thread,
 /// cmd_vel and services workers through `CommandLink`, the sensor worker) and the monitor
 /// thread that reads it. Each stream has its own lock so the 200 Hz IMU never waits on the
@@ -152,17 +159,19 @@ pub struct SensorHealth {
     command: Mutex<StreamStats>,
     lidar_cloud: Mutex<StreamStats>,
     lidar_imu: Mutex<StreamStats>,
-    camera: Mutex<StreamStats>,
+    camera_front: Mutex<StreamStats>,
+    camera_rear: Mutex<StreamStats>,
 }
 
-/// How many rows `SensorHealth::rows` returns (telemetry, command, lidar, imu, camera)
-pub const ROW_COUNT: usize = 5;
+/// How many rows `SensorHealth::rows` returns
+pub const ROW_COUNT: usize = 6;
 
 /// What every row reads before anything arrives, in `rows` order: the monitor starts from it
 /// so the first evaluation does not log a "transition" for a sensor that has not started yet
 pub const INITIAL_STATUSES: [Status; ROW_COUNT] = [
     Status::NoData,
     Status::Idle,
+    Status::NoData,
     Status::NoData,
     Status::NoData,
     Status::NoData,
@@ -208,11 +217,16 @@ impl SensorHealth {
         lock(&self.lidar_imu).record(Instant::now());
     }
 
-    pub fn record_camera(&self, bytes: usize) {
-        lock(&self.camera).record_value(Instant::now(), bytes as u64);
+    pub fn record_camera(&self, camera: Camera, bytes: usize) {
+        let stats = match camera {
+            Camera::Front => &self.camera_front,
+            Camera::Rear => &self.camera_rear,
+        };
+        lock(stats).record_value(Instant::now(), bytes as u64);
     }
 
-    /// The rows of the table, in display order: telemetry, command, lidar, imu, camera.
+    /// The rows of the table, in display order: telemetry, command, lidar, imu, cam_front,
+    /// cam_rear.
     /// `safety_locked` is shown on the command row, since the lock is what gates that link.
     pub fn rows(
         &self,
@@ -224,7 +238,21 @@ impl SensorHealth {
         let command = lock(&self.command).snapshot(now);
         let cloud = lock(&self.lidar_cloud).snapshot(now);
         let imu = lock(&self.lidar_imu).snapshot(now);
-        let camera = lock(&self.camera).snapshot(now);
+        let camera_row = |name, stats: &Mutex<StreamStats>| {
+            let camera = lock(stats).snapshot(now);
+            Row {
+                name,
+                status: classify_stream(&camera, thresholds.camera_timeout),
+                rate_hz: camera.rate_hz,
+                age: camera.age,
+                detail: format!(
+                    "last frame {}",
+                    camera
+                        .last_value
+                        .map_or_else(|| "-".to_owned(), |b| format!("{} KB", b / 1024)),
+                ),
+            }
+        };
         let from = *lock(&self.telemetry_from);
 
         [
@@ -275,18 +303,8 @@ impl SensorHealth {
                 age: imu.age,
                 detail: format!("received {}", imu.total),
             },
-            Row {
-                name: "camera",
-                status: classify_stream(&camera, thresholds.camera_timeout),
-                rate_hz: camera.rate_hz,
-                age: camera.age,
-                detail: format!(
-                    "last frame {}",
-                    camera
-                        .last_value
-                        .map_or_else(|| "-".to_owned(), |b| format!("{} KB", b / 1024)),
-                ),
-            },
+            camera_row("cam_front", &self.camera_front),
+            camera_row("cam_rear", &self.camera_rear),
         ]
     }
 }

@@ -87,17 +87,9 @@ impl TelemetryLoop {
         let mut buf = vec![0u8; 65_507];
 
         while running.load(Ordering::Relaxed) {
-            let (n, from) = match socket.recv_from(&mut buf) {
-                Ok(r) => r,
-                // Timed out: go back and check `running`
-                Err(e) if udp::is_timeout(&e) => continue,
-                Err(e) => {
-                    log_warn!(
-                        self.logger.throttle(LOG_THROTTLE),
-                        "[Telemetry] recv failed: {e}"
-                    );
-                    continue;
-                }
+            let Some((n, from)) = udp::receive(socket, &mut buf, &self.logger, "[Telemetry]")
+            else {
+                continue;
             };
 
             // Counted whether or not any section parses: an arriving datagram is the proof that

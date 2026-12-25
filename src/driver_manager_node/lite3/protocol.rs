@@ -1,5 +1,7 @@
-//! DEEP Robotics Lite3's high-level UDP commands (workspace `docs/lite3_udp_api.md`): pure
+//! DEEP Robotics Lite3's high-level UDP commands: pure
 //! functions from what the node is asked to bytes on the wire. Little-endian, `#pragma pack(4)`.
+
+use super::super::driver::ESTOP_KEY;
 
 /// Must reach the robot at >= 2 Hz
 pub const HEARTBEAT: u32 = 0x2104_0001;
@@ -52,7 +54,7 @@ pub fn velocity_commands(vx: f64, vy: f64, wz: f64) -> [[u8; 20]; 3] {
 pub fn code_for_key(key: &str) -> Option<u32> {
     match key {
         "0" | "2" => Some(STAND_SIT),
-        "4" => Some(SOFT_ESTOP),
+        ESTOP_KEY => Some(SOFT_ESTOP),
         _ => None,
     }
 }

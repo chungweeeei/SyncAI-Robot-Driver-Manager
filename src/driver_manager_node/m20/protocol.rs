@@ -16,10 +16,12 @@
 //! Only what stand / lie down / stop / move / switch gait needs is here: heartbeat (100/100),
 //! usage mode (1101/5), motion state (2/22), the axis command (2/21) and the gait switch (2/23),
 //! plus reading `MotionState`, `Gait`, `Charge` and `HES` back out of the robot's basic status
-//! report (1002/6) and the fault list out of its abnormal status report (1002/3). Docking is started by the robot's own DDS service `/CHARGE`, not over this protocol:
-//! robot01 never answered the 2/24 of an old manual's appendix (2026-11-30).
+//! report (1002/6) and the fault list out of its abnormal status report (1002/3). Docking is started by the robot's own DDS service `/CHARGE`, not over this
+//! protocol: robot01 never answered the 2/24 of an old manual's appendix (2026-11-30).
 //! The JSON is written by hand: every body is a fixed shape of numbers, which keeps the package
 //! free of a serde dependency.
+
+use super::super::driver::ESTOP_KEY;
 
 /// The four synchronisation bytes every datagram starts with, in both directions
 pub const SYNC: [u8; 4] = [0xEB, 0x91, 0xEB, 0x90];
@@ -55,7 +57,7 @@ pub fn motion_param_for_key(key: &str) -> Option<i32> {
     match key {
         "0" => Some(MOTION_PARAM_STAND),
         "2" => Some(MOTION_PARAM_SIT),
-        "4" => Some(MOTION_PARAM_SOFT_ESTOP),
+        ESTOP_KEY => Some(MOTION_PARAM_SOFT_ESTOP),
         _ => None,
     }
 }

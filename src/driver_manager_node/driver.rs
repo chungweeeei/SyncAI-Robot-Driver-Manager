@@ -3,8 +3,16 @@
 //! cmd_vel and the services (`subscriber.rs`, `service.rs`) hold an `Arc<dyn RobotDriver>`
 //! and never learn which robot is behind it: the safety lock (this node's, the same on every
 //! robot), the service responses and their wording are theirs, and what goes on the wire is the
-//! driver's. `g23/` and `m20/` each
-//! implement it, and `robot_protocol` picks one at startup (`mod.rs`).
+//! driver's. Each robot's directory
+//! implements it, and `robot_protocol` picks one at startup (`mod.rs`).
+
+use std::any::Any;
+use std::fmt;
+use std::sync::Arc;
+
+/// What a robot's `open()` returns: its driver, and whatever else it keeps alive (threads,
+/// parameters, which are undeclared when dropped), held only to be dropped with the node
+pub type Robot = (Arc<dyn RobotDriver>, Box<dyn Any>);
 
 /// The emergency-stop motion key (`syncai_common/SetMotionKey`), the same on every robot and
 /// the only key let through while the safety lock is engaged.
@@ -19,6 +27,21 @@ pub struct VelocityGains {
     pub right: f64,
     pub angular_left: f64,
     pub angular_right: f64,
+}
+
+impl fmt::Display for VelocityGains {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "F: {:.2}, B: {:.2}, L: {:.2}, R: {:.2}, TL: {:.2}, TR: {:.2}",
+            self.forward,
+            self.backward,
+            self.left,
+            self.right,
+            self.angular_left,
+            self.angular_right,
+        )
+    }
 }
 
 /// One robot behind the node's ROS interface.

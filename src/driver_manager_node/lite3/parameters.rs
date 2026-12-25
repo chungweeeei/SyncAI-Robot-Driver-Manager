@@ -1,10 +1,10 @@
 use rclrs::*;
 use std::error::Error;
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::super::parameters::{read_only_at_least, read_only_port, read_only_text, socket_addr};
 use super::link::Lite3Config;
-use std::sync::Arc;
 
 /// The Lite3's motion host, the port it reports its state to, and the cmd_vel watchdog
 pub struct Lite3Parameters {

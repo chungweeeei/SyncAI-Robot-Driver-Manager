@@ -105,7 +105,17 @@ fn rows_before_anything_arrives() {
     // transition for every sensor that has not started yet
     assert_eq!(statuses, INITIAL_STATUSES);
     let names: Vec<_> = rows.iter().map(|r| r.name).collect();
-    assert_eq!(names, ["telemetry", "command", "lidar", "imu", "camera"]);
+    assert_eq!(
+        names,
+        [
+            "telemetry",
+            "command",
+            "lidar",
+            "imu",
+            "cam_front",
+            "cam_rear"
+        ]
+    );
     assert_eq!(rows[1].detail, "sent 0, failed 0, safety_lock off");
     assert_eq!(rows[2].detail, "points -");
     assert_eq!(rows[3].detail, "received 0");
@@ -148,7 +158,7 @@ fn rows_report_telemetry_source_and_camera_size() {
     let from: SocketAddr = "192.168.1.120:50051".parse().unwrap();
     health.record_telemetry(from, false);
     health.record_telemetry(from, true);
-    health.record_camera(100 * 1024);
+    health.record_camera(Camera::Front, 100 * 1024);
     health.record_command(true);
     health.record_command(false);
     let rows = health.rows(Instant::now(), &THRESHOLDS, false);
@@ -162,6 +172,12 @@ fn rows_report_telemetry_source_and_camera_size() {
     assert_eq!(rows[1].detail, "sent 1, failed 1, safety_lock off");
     assert_eq!(rows[4].status, Status::Ok);
     assert_eq!(rows[4].detail, "last frame 100 KB");
+    // Each camera is its own row
+    assert_eq!(rows[5].status, Status::NoData);
+    health.record_camera(Camera::Rear, 50 * 1024);
+    let rows = health.rows(Instant::now(), &THRESHOLDS, false);
+    assert_eq!(rows[4].detail, "last frame 100 KB");
+    assert_eq!(rows[5].detail, "last frame 50 KB");
 }
 
 #[test]

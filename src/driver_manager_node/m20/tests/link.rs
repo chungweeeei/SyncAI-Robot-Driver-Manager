@@ -1,3 +1,6 @@
+use std::net::UdpSocket;
+
+use super::super::super::velocity_hold::STOP_REPEATS;
 use super::*;
 
 fn loopback(cmd_timeout: Duration) -> (M20Link, UdpSocket) {
