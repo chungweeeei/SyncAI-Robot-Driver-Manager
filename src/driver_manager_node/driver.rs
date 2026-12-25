@@ -1,10 +1,8 @@
 //! What the ROS interface asks of a robot, whichever robot it is.
 //!
-//! cmd_vel and the services (`subscriber.rs`, `service.rs`) hold an `Arc<dyn RobotDriver>`
-//! and never learn which robot is behind it: the safety lock (this node's, the same on every
-//! robot), the service responses and their wording are theirs, and what goes on the wire is the
-//! driver's. Each robot's directory
-//! implements it, and `robot_protocol` picks one at startup (`mod.rs`).
+//! cmd_vel and the services (`subscriber.rs`, `service.rs`) hold an `Arc<dyn RobotDriver>` and
+//! never learn which robot is behind it: they own the safety lock and the wording of an accepted
+//! call, the driver owns what goes on the wire. Each robot's directory implements it.
 
 use std::any::Any;
 use std::fmt;
@@ -59,9 +57,8 @@ pub trait RobotDriver: Send + Sync {
     /// sent.
     fn set_policy_mode(&self, mode: u8) -> Result<String, String>;
 
-    /// Whether `set_policy_mode` is refused while the safety lock is engaged. Required rather
-    /// than defaulted: it decides what a locked robot may still be told, so a robot says so
-    /// itself.
+    /// Whether `set_policy_mode` is refused while the safety lock is engaged. Not defaulted: each
+    /// robot must decide what it may still be told while locked.
     fn locks_policy_mode(&self) -> bool;
 
     /// Clears the robot controller's own safety lock, for `set_safety_lock` with `false`, and

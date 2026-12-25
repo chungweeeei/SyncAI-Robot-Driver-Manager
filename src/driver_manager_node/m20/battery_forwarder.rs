@@ -27,8 +27,7 @@ impl M20BatteryForwarder {
             logger: node.logger().clone(),
             first: true,
         });
-        // Reliable keep-last, like the vendor's writer and its own rl_deploy reader (depth 10).
-        // A best-effort reader would match too; at 1 Hz there is nothing to gain from it.
+        // Reliable, like the vendor's writer; at 1 Hz best effort would gain nothing
         let subscription = worker.create_subscription(
             topic.keep_last(10).reliable(),
             |forwarder: &mut Forwarder, msg: BatteryData| forwarder.on_reading(&msg),

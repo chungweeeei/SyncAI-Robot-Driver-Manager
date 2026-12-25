@@ -16,20 +16,16 @@ use super::super::health::SensorHealth;
 use super::super::udp;
 use super::protocol::{self, JOINT_NAMES, NUM_DOF, Sections, Telemetry};
 
-// motor_states arrives at the controller's telemetry rate, ~200 Hz, and every subscriber pays
-// for each message: syncai_robot_state folds it into a 1 Hz RobotState and the backend into a
-// joint pose for the console's 3D model, so both deserialised ~200 messages a second to keep
-// one. motor_states_low_rate carries every telemetry joint section that falls due on this
-// period (20 Hz) for them; motor_states itself keeps the full rate for anything that needs it.
+// motor_states arrives at the controller's telemetry rate, ~200 Hz, and every subscriber pays to
+// deserialise each message. motor_states_low_rate (20 Hz) is for those that only show it:
+// syncai_robot_state (1 Hz RobotState) and the backend's 3D model.
 const MOTOR_STATES_LOW_RATE_PERIOD: Duration = Duration::from_millis(50);
 
-/// What the telemetry thread publishes, all of it the G23's: an M20 has none of these topics but
-/// `battery_state`, which its battery forwarder publishes.
+/// What the telemetry thread publishes
 pub struct Publishers {
     pub imu: Publisher<IMUState>,
     pub motor_states: Publisher<MotorStates>,
-    // `motor_states` thinned to MOTOR_STATES_LOW_RATE_PERIOD for the consumers that only show
-    // it: syncai_robot_state (1 Hz RobotState) and the backend's 3D model
+    // `motor_states` thinned to MOTOR_STATES_LOW_RATE_PERIOD
     pub motor_states_low_rate: Publisher<MotorStates>,
     pub battery_state: Publisher<BatteryState>,
     // data[0] = policy state, data[1] = motion state (see RobotLowLevelMode.msg in syncai_common)
@@ -45,8 +41,8 @@ impl Publishers {
             motor_states_low_rate: node
                 .create_publisher("motor_states_low_rate".sensor_data_qos())?,
             battery_state: battery::create_battery_state(node)?,
-            // Reliable depth 10, same as the C++ version: syncai_robot_state subscribes to
-            // `mode` as reliable, which a best-effort publisher would not match
+            // Reliable: syncai_robot_state subscribes to `mode` as reliable, which a best-effort
+            // publisher would not match
             mode: node.create_publisher("mode".keep_last(10))?,
         })
     }
@@ -158,8 +154,7 @@ impl TelemetryLoop {
                     // Telemetry has no acceleration section; left at 0
                     ddq: 0.0,
                     tau_est: pick(s.joint_tau, i),
-                    // f32 -> i8 `as` truncates toward zero and saturates at i8::MIN / MAX
-                    // (never UB, unlike the C++ static_cast); the message field is i8
+                    // `as` truncates toward zero and saturates; the message field is i8
                     temperature: pick(s.joint_temp, i) as i8,
                     // Out-of-range codes saturate to u16::MAX instead of wrapping into a
                     // small code that could look valid

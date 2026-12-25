@@ -1,9 +1,9 @@
-//! Conversion between low-level UDP packets and data structures.
+//! The G23 gait controller's ASCII protocol.
 //!
 //! Pure functions only: no sockets, no Node and no ROS message types, so everything here can
 //! be tested with `cargo test` without a ROS environment or the real robot.
 //!
-//! The gait controller speaks ASCII in both directions:
+//! The controller speaks ASCII in both directions:
 //!
 //! * Commands (out): `AXES <vx> <vy> <wz>\n`, `MODE <char>\n`, `MODE <uint>\n`, `ESTOP\n`,
 //!   `RESET_SAFETY\n`
@@ -58,7 +58,7 @@ const KEYWORDS: [&str; 10] = [
     "MODE_STATE",
 ];
 
-/// BMS_V2 value layout, as sent by the controller's bms.rs (1-based, token 0 is the keyword):
+/// BMS_V2 value layout, as the controller sends it (1-based, token 0 is the keyword):
 ///
 /// ```text
 /// 1 voltage[V]  2 current[A]  3 soc[%]  4 soh  5 mode  6 event1
@@ -75,10 +75,8 @@ const BMS_CELL_FIRST: usize = 11;
 ///
 /// The controller engages that lock on ESTOP, on `MODE R` (damping, motion key 3), when it judges
 /// it has lost control, and when a StandUp output is rejected; while it holds, every cycle is
-/// forced to JointDamping, and in ROS UDP mode nothing but this command releases it. It is a
-/// different lock from this node's `SafetyLock`, which only gates what this node
-/// sends. After the reset the controller waits for a stand command (motion key 0): it does not
-/// stand up by itself.
+/// forced to JointDamping, and in ROS UDP mode nothing but this command releases it. After the
+/// reset the controller waits for a stand command (motion key 0): it does not stand up by itself.
 pub const RESET_SAFETY_COMMAND: &str = "RESET_SAFETY\n";
 
 // ---------------------------------------------------------------------------
@@ -91,9 +89,8 @@ pub fn axes_command(vx: f64, vy: f64, wz: f64) -> String {
 
 /// Scales a planar command `[vx, vy, wz]` by the gain for each component's direction, picked by
 /// sign (zero counts as positive). Returns `(vx, vy, wz)` ready for `axes_command`.
-// The reference implementation's comment says the controller's turn sign is opposite to
-// REP 103 and must be negated, but its code does not negate.
-// This follows the code (no negation); trust neither until verified on hardware.
+// TODO: confirm the turn sign on the robot. It is sent as REP 103 has it, but a comment in the
+//       node this was ported from says the controller's is opposite.
 pub fn scale_velocity([vx, vy, wz]: [f64; 3], gains: &VelocityGains) -> (f64, f64, f64) {
     let pick = |v: f64, pos: f64, neg: f64| if v >= 0.0 { v * pos } else { v * neg };
     (
@@ -108,10 +105,8 @@ pub fn policy_mode_command(mode: u8) -> String {
     format!("MODE {mode}\n")
 }
 
-/// `set_motion_key`: the service contract is a numeric string "0"-"5"; MODE is followed by a
-/// **character**.
-/// This and `policy_mode_command` are two commands on the same keyword; the controller tells
-/// them apart by the argument.
+/// `set_motion_key`: a numeric string "0"-"5"; MODE is followed by a **character**, which is how
+/// the controller tells it from `policy_mode_command`
 pub fn motion_key_command(key: &str) -> Option<&'static str> {
     match key {
         "0" => Some("MODE Z\n"), // Stand
@@ -258,8 +253,7 @@ fn parse_f32(token: &str) -> Option<f32> {
 }
 
 fn parse_i32(token: &str) -> Option<i32> {
-    // Same as the reference implementation (strtol, then cast to int): only out of i64 range is
-    // an error; out of i32 range is truncated
+    // Only out of i64 range is an error; out of i32 range is truncated
     token.parse::<i64>().ok().map(|v| v as i32)
 }
 
@@ -270,9 +264,8 @@ struct SectionParser<'a> {
 
 impl SectionParser<'_> {
     /// Finds the (first) `section` keyword and takes N values from what follows it, up to the
-    /// next keyword.
-    /// More than N values is fine; fewer than N, or any value failing to parse, skips the whole
-    /// section.
+    /// next keyword. More than N values is fine; fewer than N, or any value failing to parse,
+    /// skips the whole section.
     fn values<T: Copy + Default, const N: usize>(
         &mut self,
         section: &'static str,
@@ -316,8 +309,7 @@ impl SectionParser<'_> {
             return None;
         }
 
-        // As lenient as the reference implementation (strtod): an unparsable field becomes 0
-        // rather than dropping the whole packet
+        // An unparsable field becomes 0 rather than dropping the whole packet
         let value = |i: usize| self.tokens[i].parse::<f32>().unwrap_or(0.0);
 
         let cells = (got >= BMS_FULL_VALUES).then(|| {

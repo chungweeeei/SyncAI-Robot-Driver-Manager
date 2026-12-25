@@ -8,9 +8,8 @@ use super::super::parameters::{read_only_port, read_only_text, socket_addr};
 
 /// Per-direction cmd_vel -> actual velocity correction gains.
 ///
-/// The gait controller tracks each direction differently (forward vs backward, ...), so each
-/// direction has its own empirical gain, picked by the sign of the command. Defaults to 1.0;
-/// the G23's calibrated values live in params/models/g23.yaml.
+/// The gait controller tracks each direction differently, so each has its own empirical gain,
+/// picked by the sign of the command. Defaults to 1.0; the G23's are in params/models/g23.yaml.
 ///
 /// `set_speed_scale` overwrites these at runtime but does not write back to the YAML, so a
 /// restart returns to the YAML values.
@@ -28,8 +27,8 @@ impl VelocityScale {
         let scale = |name: &str| {
             node.declare_parameter(name)
                 .default(1.0)
-                // No upper bound: calibrated values are > 1 (1.40 as shipped). Negative values
-                // would reverse the direction, so they are rejected.
+                // No upper bound: the shipped gains are > 1. A negative one would reverse the
+                // direction, so it is rejected.
                 .range(ParameterRange {
                     lower: Some(0.0),
                     ..Default::default()

@@ -10,12 +10,9 @@ use std::sync::Arc;
 use super::driver::{ESTOP_KEY, RobotDriver, VelocityGains};
 use super::safety::SafetyLock;
 
-/// The services share one worker: they run one at a time, but on a different thread from
-/// the cmd_vel worker, so a service and a cmd_vel can run concurrently.
+/// The services share one worker: they run one at a time, but concurrently with cmd_vel.
 ///
-/// Nothing here knows which robot it serves. What a call sends, and whether the robot has a
-/// meaning for it at all, is the driver's (`driver.rs`); the safety lock and the wording of an
-/// accepted call are decided here, the same for every robot.
+/// Nothing here knows which robot it serves (`driver.rs`).
 pub struct Services {
     _worker: Worker<ServiceContext>,
     _set_policy: WorkerService<SetPolicyMode, ServiceContext>,
@@ -26,9 +23,7 @@ pub struct Services {
 
 /// Payload of the services worker; every callback receives `&mut ServiceContext`.
 ///
-/// Everything in it is an Arc or otherwise thread-safe, because it is also used outside the
-/// worker: cmd_vel uses the driver and reads the safety lock, and the monitor thread reads the
-/// lock too.
+/// Everything in it is thread-safe, because cmd_vel and the monitor thread use some of it too.
 pub struct ServiceContext {
     pub driver: Arc<dyn RobotDriver>,
     pub safety: Arc<SafetyLock>,
@@ -77,9 +72,7 @@ impl Services {
     }
 }
 
-/// Gated by the safety lock only on a robot that asks for it (`RobotDriver::locks_policy_mode`):
-/// the M20's is a gait switch, which changes how the robot moves, and the G23's is left open as
-/// it always was (unlike the reference implementation).
+/// Gated by the safety lock only on a robot that asks for it (`RobotDriver::locks_policy_mode`)
 fn set_policy_mode(
     driver: &dyn RobotDriver,
     safety: &SafetyLock,
@@ -124,12 +117,10 @@ fn set_motion_key(
 /// `success` is always true and `message` says whether anything changed.
 ///
 /// Releasing also resets the controller's own lock where the robot has one (the G23's
-/// `RESET_SAFETY`; the M20 has none and is sent nothing), **every time**, whether or not this
-/// node's lock was engaged: the controller locks itself (ESTOP, damping, a lost-control
-/// judgement) without this node knowing, and before this nothing on the ROS side could release
-/// that lock, so the robot sat in damping until the controller was restarted. On a controller
-/// that is not locked the command is benign: RL / MPC / lying down ignore the target it sets, and
-/// it only zeroes the velocity the controller holds, which the next cmd_vel restores.
+/// `RESET_SAFETY`), **every time**, whether or not this node's lock was engaged: the controller
+/// locks itself (ESTOP, damping, a lost-control judgement) without this node knowing, and nothing
+/// else on the ROS side releases that lock. On a controller that is not locked it is benign: it
+/// only zeroes the velocity the controller holds, which the next cmd_vel restores.
 fn set_safety_lock(
     driver: &dyn RobotDriver,
     safety: &SafetyLock,

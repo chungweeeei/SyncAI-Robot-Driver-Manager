@@ -1,14 +1,8 @@
-# DEEP Robotics Lynx M20: loaded after driver_manager_params.yaml when the
-# INI's [system] robot_model is m20 (launch/driver_manager.launch.py), and wins
-# key by key. Only an M20's keys are here: the node declares a robot's own
-# parameters and no other's, so a G23 key set in this file is silently ignored.
+# DEEP Robotics Lynx M20: loaded over driver_manager_params.yaml. Only an M20's keys are here: a
+# G23 key is silently ignored.
 /**:
   ros__parameters:
-    # The M20's protocol (16-byte header + JSON, manual V0.0.9-0). Behind the
-    # same ROS interface only stand (motion key "0"), lie down ("2"), ESTOP
-    # ("4"), cmd_vel and the gait switch (set_policy_mode 0 flat / 1 stairs)
-    # reach the robot; every other key and mode, and set_speed_scale, answer
-    # success: false. set_safety_lock works as on the G23 and sends nothing.
+    # What reaches the robot, and what is refused: README, "Driving a Lynx M20".
     robot_protocol: "m20"
 
     # The motion host's UDP protocol server, on the robot's internal LAN.
@@ -36,11 +30,8 @@
     # ~10 Hz and the controller at 20 Hz, so 0.3 s rides out two lost messages.
     cmd_timeout: 0.3
 
-    # The vendor's stack publishes with NO namespace (DDS domain 0, from the
-    # robot's other computers), so its topics are named absolutely: a relative
-    # name would resolve under /<robot_id> and read NO DATA forever.
-    # /BATTERY_DATA and /IMU are the only names this node uses outside
-    # /<robot_id>, and only because the publisher is not ours.
+    # The vendor's stack publishes with no namespace, so its topics are named absolutely: a
+    # relative name would resolve under /<robot_id> and read NO DATA forever.
 
     # The vendor's battery (drdds/msg/BatteryData, one entry per pack, 1 Hz),
     # re-published as battery_state with the packs combined into one battery.

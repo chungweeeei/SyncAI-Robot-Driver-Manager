@@ -6,8 +6,7 @@ use super::LOG_THROTTLE;
 use super::driver::RobotDriver;
 use super::safety::SafetyLock;
 
-/// cmd_vel gets its own worker, so the high-rate command stream runs on its own thread and is
-/// never blocked by a service (`mod.rs` has the node's whole threading table).
+/// cmd_vel gets its own worker, so the high-rate command stream is never blocked by a service
 pub struct Subscribers {
     _worker: Worker<CmdVelContext>,
     _cmd_vel: WorkerSubscription<Twist, CmdVelContext>,
@@ -36,12 +35,9 @@ impl Subscribers {
 
 impl CmdVelContext {
     fn forward(&self, msg: &Twist) {
-        // While the safety lock is engaged cmd_vel is dropped: nothing reaches the robot until
-        // set_safety_lock releases it
         if self.safety.is_engaged() {
             return;
         }
-        // Quadruped planar command: forward velocity, lateral velocity, yaw rate
         let [vx, vy, wz] = [msg.linear.x, msg.linear.y, msg.angular.z];
         // Dropped whole, on every robot: what a controller does with a NaN is unknown. It counts
         // as no cmd_vel at all, so the M20's and Lite3's watchdogs still stop the robot

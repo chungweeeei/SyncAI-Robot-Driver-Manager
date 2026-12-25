@@ -1,7 +1,7 @@
 //! The DEEP Robotics Lynx M20's control protocol, as pure functions.
 //!
-//! Like `g23/protocol.rs` (the G23 gait controller's ASCII), nothing here touches a socket, a Node
-//! or a ROS message type, so all of it runs under `cargo test` without a robot.
+//! Nothing here touches a socket, a Node or a ROS message type, so all of it runs under
+//! `cargo test` without a robot.
 //!
 //! Source: "Lynx M20 Series Software Development Manual (Beta)" V0.0.9-0 (2025-08-21), section 1
 //! ("Inspection Communication Protocol"), cross-checked against DEEP Robotics' own keyboard
@@ -13,11 +13,11 @@
 //! {"PatrolDevice":{"Type":<u32>,"Command":<u32>,"Time":"YYYY-MM-DD HH:MM:SS","Items":{...}}}
 //! ```
 //!
-//! Only what stand / lie down / stop / move / switch gait needs is here: heartbeat (100/100),
-//! usage mode (1101/5), motion state (2/22), the axis command (2/21) and the gait switch (2/23),
-//! plus reading `MotionState`, `Gait`, `Charge` and `HES` back out of the robot's basic status
-//! report (1002/6) and the fault list out of its abnormal status report (1002/3). Docking is started by the robot's own DDS service `/CHARGE`, not over this
-//! protocol: robot01 never answered the 2/24 of an old manual's appendix (2026-11-30).
+//! Only what this node uses is here: heartbeat (100/100), usage mode (1101/5), motion state
+//! (2/22), the axis command (2/21) and the gait switch (2/23), plus reading the robot's basic
+//! status report (1002/6) and the fault list of its abnormal status report (1002/3). Docking is
+//! not: robot01 never answered the 2/24 of an old manual's appendix (2026-11-30), so it is started
+//! by the robot's own DDS service `/CHARGE`.
 //! The JSON is written by hand: every body is a fixed shape of numbers, which keeps the package
 //! free of a serde dependency.
 
@@ -34,9 +34,7 @@ pub const HEARTBEAT: (u32, u32) = (100, 100);
 pub const USAGE_MODE: (u32, u32) = (1101, 5);
 pub const MOTION_STATE: (u32, u32) = (2, 22);
 pub const AXIS: (u32, u32) = (2, 21);
-/// Gait switch (manual 1.2.4). Not in DEEP Robotics' keyboard script, which only reads `Gait`
-/// back; the (Type, Command) and `GaitParam` values are the manual's, as an earlier in-house M20
-/// bridge (`robot_bridge`'s `send_gait_switch`) sent them.
+/// Gait switch (manual 1.2.4)
 pub const GAIT: (u32, u32) = (2, 23);
 
 /// `Mode` of the usage-mode switch: axis commands are honoured only in Regular mode (0);

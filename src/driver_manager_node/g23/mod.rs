@@ -22,8 +22,7 @@ use telemetry::Publishers;
 /// The G23 behind the ROS interface: every call is one ASCII command on the command socket.
 ///
 /// Nothing here stops the robot when cmd_vel stops: each cmd_vel is forwarded once, and whether
-/// the robot halts without one is up to the controller's own timeout (the M20's link has a
-/// watchdog of its own, `m20::link::M20Link`).
+/// the robot halts without one is up to the controller's own timeout.
 pub struct G23Driver {
     command: CommandLink,
     /// `scale_*`: read on every cmd_vel, set by `set_speed_scale` or `ros2 param set`
@@ -101,7 +100,7 @@ impl RobotDriver for G23Driver {
         Ok("Policy updated".into())
     }
 
-    /// A policy index goes out under the lock too, as it always has on the G23
+    /// A policy index goes out under the lock too
     fn locks_policy_mode(&self) -> bool {
         false
     }

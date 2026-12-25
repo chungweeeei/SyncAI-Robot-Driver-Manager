@@ -19,8 +19,7 @@ use battery_forwarder::M20BatteryForwarder;
 use link::{DriverStatusOutput, M20Link};
 use parameters::M20Parameters;
 
-/// What an M20 keeps alive besides its link: the battery forwarder (the link's own receive
-/// thread publishes `charge_status` and `driver_status`) and its parameters, which are
+/// What an M20 keeps alive besides its link: the battery forwarder and its parameters, which are
 /// undeclared when dropped.
 struct Background {
     _battery: M20BatteryForwarder,

@@ -2,12 +2,10 @@
 //! No ROS message types (the subscription in `battery_forwarder.rs` copies each
 //! `drdds/msg/BatteryDataValue` into a `PackReading`); unit tested (`tests/battery.rs`).
 //!
-//! `/BATTERY_DATA` (`drdds/msg/BatteryData`, 1 Hz, reliable, published by the M20's own stack on
-//! domain 0) carries one `BatteryDataValue` per pack. The M20 has two packs in parallel: on
-//! robot01 (2026-11-24) both read 73.5 V, -1.04 A, 4.50 Ah nominal while lying down, at 52 % and
-//! 45 %. `battery_state` is one `sensor_msgs/BatteryState`, so the packs are combined as one
-//! battery: what `syncai_robot_state` and charge.xml's `WaitForCharging` want is "the robot's
-//! battery", not a pack.
+//! `/BATTERY_DATA` (`drdds/msg/BatteryData`, 1 Hz) carries one `BatteryDataValue` per pack, and
+//! the M20 has two in parallel: on robot01 (2026-11-24) both read 73.5 V, -1.04 A, 4.50 Ah nominal
+//! while lying down, at 52 % and 45 %. They are combined because what the readers of
+//! `battery_state` want is the robot's battery, not a pack.
 
 use super::super::battery::{Battery, ChargeState, mean_temperature};
 

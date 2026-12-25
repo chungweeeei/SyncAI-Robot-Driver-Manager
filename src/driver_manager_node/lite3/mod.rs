@@ -1,5 +1,5 @@
-//! DEEP Robotics' Lite3: its high-level UDP commands to the
-//! motion host, and its state reports counted for the monitor.
+//! DEEP Robotics' Lite3: its high-level UDP commands to the motion host, and its state reports
+//! counted for the monitor.
 
 pub mod link;
 pub mod parameters;
