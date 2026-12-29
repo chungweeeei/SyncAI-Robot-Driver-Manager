@@ -3,7 +3,7 @@
 The boundary between ROS 2 and a robot's motion controller: one node, `driver_manager`, that turns
 `cmd_vel` and a few services into the robot's UDP protocol and its telemetry into topics. Written
 in Rust ([`rclrs`](https://github.com/ros2-rust/ros2_rust)). It drives three robots, picked by the
-`robot_protocol` parameter: `g23` (this stack's quadruped), `m20` (DEEP Robotics Lynx M20) and
+`robot_protocol` parameter: `g23` (this stack's quadruped; `g23_v3` when it runs SyncAI-Robot-Control), `m20` (DEEP Robotics Lynx M20) and
 `lite3` (DEEP Robotics Lite3).
 
 This repo is a single colcon package. SyncAI-Robot-Workspace imports it as
@@ -57,12 +57,12 @@ All names are relative (under `/<robot_id>`), except the M20's vendor topics.
 
 | Publishes | Type | QoS | Robots |
 | --- | --- | --- | --- |
-| `battery_state` | `sensor_msgs/BatteryState` | reliable, depth 10 | G23, M20 |
+| `battery_state` | `sensor_msgs/BatteryState` | reliable, depth 10 | G23 (`g23`), M20 |
 | `safety_locked` | `std_msgs/Bool` | latched | all |
-| `imu` | `syncai_common/IMUState` (`timestamp` in **nanoseconds**) | sensor data | G23 |
-| `motor_states` | `syncai_common/MotorStates`, at the telemetry rate (~200 Hz) | sensor data | G23 |
-| `motor_states_low_rate` | the same thinned to 20 Hz, for `syncai_robot_state` and the backend | sensor data | G23 |
-| `mode` | `std_msgs/Int32MultiArray`: `[policy state, motion state]` | reliable, depth 10 | G23 |
+| `imu` | `syncai_common/IMUState` (`timestamp` in **nanoseconds**) | sensor data | G23 (`g23`) |
+| `motor_states` | `syncai_common/MotorStates`, at the telemetry rate (~200 Hz) | sensor data | G23 (`g23`) |
+| `motor_states_low_rate` | the same thinned to 20 Hz, for `syncai_robot_state` and the backend | sensor data | G23 (`g23`) |
+| `mode` | `std_msgs/Int32MultiArray`: `[policy state, motion state]` | reliable, depth 10 | G23 (both protocols) |
 | `charge_status` | `std_msgs/UInt8` ("Driving a Lynx M20") | latched | M20 |
 | `driver_status` | `syncai_common/DriverStatus` ("What the M20 says of its own health") | latched | M20 |
 
@@ -95,7 +95,8 @@ lock only.
 | Parameters | Robots |
 | --- | --- |
 | `robot_protocol`; `monitor_*` (periods and timeouts in seconds, lidar / IMU topics) | all |
-| `telemetry_recv_ip/port`, `command_target_ip/port`, `scale_*` | G23 |
+| `telemetry_recv_ip/port`, `command_target_ip/port` | G23 (both protocols) |
+| `scale_*` | G23 (`g23` only) |
 | `motion_host_ip/port`, `max_vx` / `max_vy` / `max_wz`, `cmd_timeout`, `battery_topic` | M20 |
 | `motion_host_ip/port`, `state_port`, `cmd_timeout` | Lite3 |
 
@@ -156,6 +157,32 @@ runs an open-loop sweep (hold each of vx 0.2-0.6 and wz 0.2-1.0 for 3-5 s and re
 plateaus), treat these as a working correction, not a calibration, and keep the nav-side commands
 modest (`syncai_controller`'s `controller_server_params.yaml`). Lateral and reverse are 1.0,
 unmeasured.
+
+### Driving a G23 on SyncAI-Robot-Control (`robot_protocol: g23_v3`)
+
+The binary protocol v3 of `apps/controller/src/protocol.rs` in that repo, which replaces the text
+lines above; the two do not understand each other. Same two sockets and endpoint parameters.
+
+| ROS call | Sent |
+| --- | --- |
+| `cmd_vel` | Velocity, in m/s and rad/s **as asked: no `scale_*`** (they correct the text gait). Once per message; the controller counts one older than 0.3 s as zero, so publish at 10 Hz or more. Used only in the LMA |
+| `set_motion_key` | `"0"` StandUp, `"1"` and `"5"` Lma (its one gait), `"2"` LieDown, `"3"` Damping, `"4"` EStop |
+| `set_safety_lock false` | ResetSafety. When it is not taken the call fails and this node's lock stays as it was |
+| `set_policy_mode`, `set_speed_scale` | nothing; `success: false` |
+
+**A motion key is answered**: `success: false` carries the controller's reason (its safety lock, a
+joint out of range, the LMA not configured), or `No answer from the controller` after 200 ms. A key
+for the state it is already in succeeds. `success: true` means taken, not finished: watch `mode`.
+
+The controller reports only its state (20 Hz), published on `mode` as `[-1, motion state]` in
+`RobotLowLevelMode.msg`'s numbers: 0 standing (up), 2 lying (down), 3 damping, 4 damping after an
+ESTOP, 5 LMA. Its own safety lock and the fault behind it are only logged. **Not published**, since
+the controller does not send them: `imu`, `motor_states`, `motor_states_low_rate`, `battery_state`.
+charge.xml therefore cannot finish (`WaitForCharging`), nor can its retry, which waits for motion
+state 1 after standing up.
+
+Testing against a controller on this machine: `-p robot_protocol:=g23_v3
+-p telemetry_recv_ip:=127.0.0.1 -p telemetry_recv_port:=50010 -p command_target_ip:=127.0.0.1`.
 
 ### Driving a Lynx M20 (`robot_protocol: m20`)
 
@@ -326,6 +353,7 @@ parameters.rs / concurrency.rs   shared declare helpers / BackgroundThread, lock
 g23/              protocol, command (CommandLink), telemetry (receive thread), parameters
 m20/              protocol, link (M20Link), status (driver_status), battery, battery_forwarder, parameters
 lite3/            protocol, link (Lite3Link), parameters
+g23_v3/           protocol, command (G23V3Driver), telemetry; parameters are g23's
 ```
 
 | Work | Runs on |
