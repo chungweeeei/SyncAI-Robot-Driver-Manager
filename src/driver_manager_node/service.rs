@@ -113,8 +113,9 @@ fn set_motion_key(
 
 /// `true` engages the lock, `false` releases it. The lock is this node's, so it works the same
 /// on every robot: engaging only blocks control (cmd_vel, motion keys but ESTOP) and sends the
-/// robot nothing, not even a lie-down. Setting the state it is already in is not an error, so
-/// `success` is always true and `message` says whether anything changed.
+/// robot nothing, not even a lie-down. Setting the state it is already in is not an error:
+/// `message` says whether anything changed. Only a controller that did not take the reset fails
+/// the call, and this node's lock then stays as it was.
 ///
 /// Releasing also resets the controller's own lock where the robot has one (the G23's
 /// `RESET_SAFETY`), **every time**, whether or not this node's lock was engaged: the controller
@@ -137,7 +138,16 @@ fn set_safety_lock(
     } else {
         // Reset the controller first, so no cmd_vel let through by the release below reaches a
         // controller that is still forcing damping
-        let controller_reset = driver.reset_safety();
+        let controller_reset = match driver.reset_safety() {
+            Ok(reset) => reset,
+            Err(message) => {
+                log_error!(logger, "[Safety] Controller not reset: {message}");
+                return SetBool_Response {
+                    success: false,
+                    message,
+                };
+            }
+        };
         let released = safety.release();
         if released {
             log_info!(logger, "[Safety] Safety lock released; control restored");

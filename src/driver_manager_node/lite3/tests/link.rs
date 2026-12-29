@@ -100,7 +100,7 @@ fn driver_answers_its_keys_and_refuses_the_rest() {
     );
     assert!(link.set_policy_mode(0).is_err());
     assert!(link.locks_policy_mode());
-    assert!(!link.reset_safety());
+    assert_eq!(link.reset_safety(), Ok(false));
 
     let got = collect(&robot, Duration::from_millis(300));
     assert_eq!(count(&got, lite3::SOFT_ESTOP), 1, "got {got:?}");
