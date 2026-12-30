@@ -12,6 +12,7 @@ struct Recorder {
     calls: Mutex<Vec<String>>,
     has_controller_lock: bool,
     locks_policy_mode: bool,
+    reset_fails: bool,
 }
 
 impl Default for Recorder {
@@ -20,6 +21,7 @@ impl Default for Recorder {
             calls: Mutex::default(),
             has_controller_lock: true,
             locks_policy_mode: false,
+            reset_fails: false,
         }
     }
 }
@@ -68,11 +70,14 @@ impl RobotDriver for Recorder {
         self.locks_policy_mode
     }
 
-    fn reset_safety(&self) -> bool {
+    fn reset_safety(&self) -> Result<bool, String> {
+        if self.reset_fails {
+            return Err("No answer".into());
+        }
         if self.has_controller_lock {
             self.record("reset_safety".into());
         }
-        self.has_controller_lock
+        Ok(self.has_controller_lock)
     }
 }
 
@@ -230,4 +235,19 @@ fn set_safety_lock_works_on_a_robot_without_a_controller_lock_and_sends_it_nothi
     assert!(!safety.is_engaged());
     // Neither engaging nor releasing asked anything of the driver
     assert!(driver.take().is_empty());
+}
+
+#[test]
+fn a_controller_that_does_not_take_the_reset_keeps_this_nodes_lock() {
+    let driver = Recorder {
+        reset_fails: true,
+        ..Recorder::default()
+    };
+    let safety = SafetyLock::default();
+    safety.engage();
+
+    let resp = set_safety_lock(&driver, &safety, &Logger::default(), false);
+    assert!(!resp.success);
+    assert_eq!(resp.message, "No answer");
+    assert!(safety.is_engaged());
 }

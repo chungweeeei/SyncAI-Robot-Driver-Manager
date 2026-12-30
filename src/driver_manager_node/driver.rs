@@ -62,10 +62,10 @@ pub trait RobotDriver: Send + Sync {
     fn locks_policy_mode(&self) -> bool;
 
     /// Clears the robot controller's own safety lock, for `set_safety_lock` with `false`, and
-    /// says whether it had one to clear. The default is a robot whose only lock is this node's:
-    /// nothing is sent.
-    fn reset_safety(&self) -> bool {
-        false
+    /// says whether it had one to clear. `Err` is why the controller did not take it. The default
+    /// is a robot whose only lock is this node's: nothing is sent.
+    fn reset_safety(&self) -> Result<bool, String> {
+        Ok(false)
     }
 
     /// `set_speed_scale`; false when any gain was refused, or the robot has none to set

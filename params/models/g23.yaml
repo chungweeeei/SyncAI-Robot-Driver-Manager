@@ -2,7 +2,9 @@
 # are here: the node declares a robot's own parameters and no other's.
 /**:
   ros__parameters:
-    # Also the code's default; named so the protocol is this file's choice.
+    # g23: the text gait controller (also the code's default). g23_v3: SyncAI-Robot-Control, whose
+    # endpoints are the same keys and which ignores scale_* (README, "Driving a G23 on
+    # SyncAI-Robot-Control").
     robot_protocol: "g23"
 
     # --- UDP session with the robot controller ---

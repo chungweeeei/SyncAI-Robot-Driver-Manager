@@ -137,7 +137,7 @@ fn driver_answers_the_keys_and_modes_it_has_a_meaning_for_and_refuses_the_rest()
     );
     // The lock holds a gait switch back, and releasing it has no controller lock to reset
     assert!(link.locks_policy_mode());
-    assert!(!link.reset_safety());
+    assert_eq!(link.reset_safety(), Ok(false));
 
     let got = collect(&robot, Duration::from_millis(300));
     assert!(got.iter().any(|a| a.contains("\"MotionParam\":4")));

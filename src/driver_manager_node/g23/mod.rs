@@ -105,13 +105,13 @@ impl RobotDriver for G23Driver {
         false
     }
 
-    fn reset_safety(&self) -> bool {
+    fn reset_safety(&self) -> Result<bool, String> {
         self.command.reset_safety();
         log_info!(
             &self.logger,
             "[Safety] RESET_SAFETY sent; the controller waits for a stand command (motion key 0)"
         );
-        true
+        Ok(true)
     }
 
     fn set_speed_scale(&self, gains: VelocityGains) -> bool {

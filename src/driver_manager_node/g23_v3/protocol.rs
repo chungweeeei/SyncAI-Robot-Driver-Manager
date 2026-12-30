@@ -1,0 +1,219 @@
+//! SyncAI-Robot-Control's binary protocol, version 3: pure functions between bytes and what the
+//! node is asked to. The specification is that repo's `apps/controller/src/protocol.rs`; this is
+//! the subset the ROS interface needs.
+//!
+//! Little-endian, one message per datagram, after a 4-byte header: u8 version, u8 kind, u16
+//! sequence number (chosen by a request's sender, echoed in its reply).
+
+use std::fmt;
+
+use super::super::driver::ESTOP_KEY;
+
+pub const VERSION: u8 = 3;
+const HEADER_LEN: usize = 4;
+
+const KIND_COMMAND: u8 = 1;
+const KIND_QUERY_STATE: u8 = 2;
+const KIND_VELOCITY: u8 = 3;
+const KIND_COMMAND_RESULT: u8 = 16;
+const KIND_STATE: u8 = 17;
+
+const FLAG_LOCKED: u8 = 0x01;
+const FAULT_ESTOP: u8 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Command {
+    StandUp = 1,
+    LieDown = 2,
+    Damping = 3,
+    EStop = 4,
+    ResetSafety = 5,
+    /// The MPC + WBC gait: the only state that takes a velocity
+    Lma = 6,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum State {
+    /// Lying, no torque
+    Idle = 0,
+    StandUp = 1,
+    Stand = 2,
+    LieDown = 3,
+    Damping = 4,
+    Lma = 5,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StateReport {
+    pub state: State,
+    /// The **controller's** safety lock (not this node's `SafetyLock`): only damping until
+    /// ResetSafety
+    pub locked: bool,
+    /// What last put the lock on, 0 for nothing. Kept as the code, so a fault added to the
+    /// controller later does not hide the state.
+    pub fault: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reply {
+    /// The result code, 0 is accepted (`result_text`)
+    CommandResult {
+        seq: u16,
+        code: u8,
+    },
+    State {
+        seq: u16,
+        report: StateReport,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecodeError {
+    Version(u8),
+    State(u8),
+    /// An unknown kind, or not that kind's length
+    Malformed,
+}
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Version(got) => write!(f, "protocol version {got}, expected {VERSION}"),
+            Self::State(code) => write!(f, "unknown state code {code}"),
+            Self::Malformed => write!(f, "malformed message"),
+        }
+    }
+}
+
+fn header(kind: u8, seq: u16) -> Vec<u8> {
+    let [low, high] = seq.to_le_bytes();
+    vec![VERSION, kind, low, high]
+}
+
+pub fn command(seq: u16, command: Command) -> Vec<u8> {
+    let mut out = header(KIND_COMMAND, seq);
+    out.push(command as u8);
+    out
+}
+
+pub fn query_state(seq: u16) -> Vec<u8> {
+    header(KIND_QUERY_STATE, seq)
+}
+
+/// Body frame: forward and lateral [m/s], yaw rate [rad/s]
+pub fn velocity(seq: u16, velocity: [f64; 3]) -> Vec<u8> {
+    let mut out = header(KIND_VELOCITY, seq);
+    for value in velocity {
+        out.extend((value as f32).to_le_bytes());
+    }
+    out
+}
+
+pub fn decode(datagram: &[u8]) -> Result<Reply, DecodeError> {
+    let Some((&[version, kind, low, high], body)) = datagram.split_first_chunk::<HEADER_LEN>()
+    else {
+        return Err(DecodeError::Malformed);
+    };
+    if version != VERSION {
+        return Err(DecodeError::Version(version));
+    }
+    let seq = u16::from_le_bytes([low, high]);
+    match (kind, body) {
+        (KIND_COMMAND_RESULT, &[code]) => Ok(Reply::CommandResult { seq, code }),
+        (KIND_STATE, &[state, flags, fault, _gait]) => Ok(Reply::State {
+            seq,
+            report: StateReport {
+                state: state_from_code(state).ok_or(DecodeError::State(state))?,
+                locked: flags & FLAG_LOCKED != 0,
+                fault,
+            },
+        }),
+        _ => Err(DecodeError::Malformed),
+    }
+}
+
+fn state_from_code(code: u8) -> Option<State> {
+    Some(match code {
+        0 => State::Idle,
+        1 => State::StandUp,
+        2 => State::Stand,
+        3 => State::LieDown,
+        4 => State::Damping,
+        5 => State::Lma,
+        _ => return None,
+    })
+}
+
+/// `set_motion_key` -> command. This controller has one gait, so "1" (locomotion) and "5" (MPC)
+/// both ask for it.
+pub fn command_for_key(key: &str) -> Option<Command> {
+    match key {
+        "0" => Some(Command::StandUp),
+        "1" | "5" => Some(Command::Lma),
+        "2" => Some(Command::LieDown),
+        "3" => Some(Command::Damping),
+        ESTOP_KEY => Some(Command::EStop),
+        _ => None,
+    }
+}
+
+/// Whether `state` is already what `command` asks for: the controller refuses such a command, but
+/// to a caller of `set_motion_key` (charge.xml asks for the MPC while walking in it) it is done.
+pub fn already_done(command: Command, state: State) -> bool {
+    matches!(
+        (command, state),
+        (Command::StandUp, State::StandUp | State::Stand)
+            | (Command::LieDown, State::LieDown | State::Idle)
+            | (Command::Lma, State::Lma)
+    )
+}
+
+/// `mode` data[1], in the vocabulary its readers know (`RobotLowLevelMode.msg`): 0 stand, 2 lie
+/// down, 3 damping, 4 ESTOP, 5 MPC. A motion under way reads as the one it leads to.
+pub fn motion_state(report: &StateReport) -> i32 {
+    match report.state {
+        State::StandUp | State::Stand => 0,
+        State::LieDown | State::Idle => 2,
+        State::Damping if report.locked && report.fault == FAULT_ESTOP => 4,
+        State::Damping => 3,
+        State::Lma => 5,
+    }
+}
+
+/// Why a command was refused
+pub fn result_text(code: u8) -> &'static str {
+    match code {
+        0 => "accepted",
+        1 => "its safety lock is on (release it with set_safety_lock false)",
+        2 => "not allowed in its current state",
+        3 => "a joint is outside its range",
+        4 => "the joints are not at rest",
+        5 => "a motor reports a fault",
+        6 => "the IMU or the motors are not reporting",
+        7 => "it does not know the command",
+        8 => "the LMA is not configured",
+        9 => "it has no estimate of its position and velocity",
+        10 => "the MPC could not be started",
+        _ => "unknown reason",
+    }
+}
+
+pub fn fault_text(code: u8) -> &'static str {
+    match code {
+        0 => "none",
+        1 => "ESTOP",
+        2 => "the IMU or the motors stopped reporting",
+        3 => "stand-up rejected (joint range or motor fault)",
+        4 => "stand-up timed out",
+        5 => "motor fault, every motor disabled",
+        6 => "the LMA kept failing",
+        7 => "the body tilted too far",
+        _ => "unknown fault",
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/protocol.rs"]
+mod tests;
