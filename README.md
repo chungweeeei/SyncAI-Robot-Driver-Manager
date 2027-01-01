@@ -57,11 +57,11 @@ All names are relative (under `/<robot_id>`), except the M20's vendor topics.
 
 | Publishes | Type | QoS | Robots |
 | --- | --- | --- | --- |
-| `battery_state` | `sensor_msgs/BatteryState` | reliable, depth 10 | G23 (`g23`), M20 |
+| `battery_state` | `sensor_msgs/BatteryState` | reliable, depth 10 | G23 (both protocols), M20 |
 | `safety_locked` | `std_msgs/Bool` | latched | all |
-| `imu` | `syncai_common/IMUState` (`timestamp` in **nanoseconds**) | sensor data | G23 (`g23`) |
-| `motor_states` | `syncai_common/MotorStates`, at the telemetry rate (~200 Hz) | sensor data | G23 (`g23`) |
-| `motor_states_low_rate` | the same thinned to 20 Hz, for `syncai_robot_state` and the backend | sensor data | G23 (`g23`) |
+| `imu` | `syncai_common/IMUState` (`timestamp` in **nanoseconds**) | sensor data | G23 (both protocols) |
+| `motor_states` | `syncai_common/MotorStates`, at the telemetry rate (~200 Hz) | sensor data | G23 (both protocols) |
+| `motor_states_low_rate` | the same thinned to 20 Hz, for `syncai_robot_state` and the backend | sensor data | G23 (both protocols) |
 | `mode` | `std_msgs/Int32MultiArray`: `[policy state, motion state]` | reliable, depth 10 | G23 (both protocols) |
 | `charge_status` | `std_msgs/UInt8` ("Driving a Lynx M20") | latched | M20 |
 | `driver_status` | `syncai_common/DriverStatus` ("What the M20 says of its own health") | latched | M20 |
@@ -160,9 +160,10 @@ unmeasured.
 
 ### Driving a G23 on SyncAI-Robot-Control (`robot_protocol: g23_sim`)
 
-The binary protocol v4 of `apps/controller/src/protocol.rs` in that repo, which replaces the text
-lines above; the two do not understand each other. Same two sockets and endpoint parameters.
-The controller drops any other version.
+What drives the simulated robot (SyncAI-Robot-Simulation); a real G23 runs the text controller
+above. It is the binary protocol v5 of `apps/controller/src/protocol.rs` in that repo, over the same
+two sockets and endpoint parameters. Each side drops any other version, an ESTOP included: update the
+two together.
 
 | ROS call | Sent |
 | --- | --- |
@@ -176,13 +177,22 @@ The controller drops any other version.
 joint out of range, the policy not configured), or `No answer from the controller` after 200 ms. A key
 for the state it is already in succeeds. `success: true` means taken, not finished: watch `mode`.
 
-The controller reports only its state (20 Hz), published on `mode` as `[policy, motion state]` in
+Telemetry arrives on `telemetry_recv_*`, one message per datagram:
+
+| Message | Published as |
+| --- | --- |
+| State (20 Hz) | `mode` |
+| Imu (200 Hz) | `imu`; the quaternion is derived from RPY, as on the text protocol |
+| Joints (200 Hz) | `motor_states`, and `motor_states_low_rate` |
+| Battery (1 Hz) | `battery_state`; NaN for a cell the BMS has not reported |
+
+The controller sends none of the last three while the device behind it is not reporting, so the
+topic stops rather than repeating an old value. `mode` is `[policy, motion state]` in
 `RobotLowLevelMode.msg`'s numbers: policy 0 PPO, 1 HIMLOCO, -1 neither; motion 0 standing (up), 1
-walking on a policy, 2 lying (down), 3 damping, 4 damping after an
-ESTOP, 5 LMA. Its own safety lock and the fault behind it are only logged. **Not published**, since
-the controller does not send them: `imu`, `motor_states`, `motor_states_low_rate`, `battery_state`.
-charge.xml therefore cannot finish (`WaitForCharging`). Nor can it enter the MPC: the controller
-takes Lma only from Stand, which the robot leaves for PPO by itself, so `"5"` is refused.
+walking on a policy, 2 lying (down), 3 damping, 4 damping after an ESTOP, 5 LMA. Its own safety lock and the fault behind it are only logged.
+
+charge.xml cannot run: it enters the MPC, and the controller takes Lma only from Stand, which the
+robot leaves for PPO by itself, so `"5"` is refused.
 
 The hand-over to PPO follows only a stand-up asked for through this node, and does not wait for this
 node's safety lock: one engaged while the robot is standing up still ends in PPO, at zero velocity.

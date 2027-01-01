@@ -22,7 +22,7 @@ fn controller(answers: Vec<Vec<(u8, Vec<u8>)>>) -> (G23SimDriver, JoinHandle<Vec
             let (n, from) = socket.recv_from(&mut buf).unwrap();
             requests.push([&buf[1..2], &buf[4..n]].concat());
             for (kind, body) in replies {
-                let reply = [&[4, kind, buf[2], buf[3]], body.as_slice()].concat();
+                let reply = [&[5, kind, buf[2], buf[3]], body.as_slice()].concat();
                 socket.send_to(&reply, from).unwrap();
             }
         }
@@ -136,7 +136,7 @@ fn a_late_reply_is_not_taken_for_the_next_one() {
 
     let mut buf = [0u8; 64];
     let (_, from) = socket.recv_from(&mut buf).unwrap();
-    socket.send_to(&[4, 16, buf[2], buf[3], 0], from).unwrap();
+    socket.send_to(&[5, 16, buf[2], buf[3], 0], from).unwrap();
     assert!(driver.send_motion_key("0").is_err());
 }
 

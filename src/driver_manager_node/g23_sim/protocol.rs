@@ -1,4 +1,4 @@
-//! SyncAI-Robot-Control's binary protocol, version 4: pure functions between bytes and what the
+//! SyncAI-Robot-Control's binary protocol, version 5: pure functions between bytes and what the
 //! node is asked to. The specification is that repo's `apps/controller/src/protocol.rs`; this is
 //! the subset the ROS interface needs.
 //!
@@ -7,9 +7,11 @@
 
 use std::fmt;
 
+use super::super::battery::{Battery, ChargeState, NUM_CELLS, is_reported, mean_temperature};
 use super::super::driver::ESTOP_KEY;
+use super::super::g23::protocol::{NUM_DOF, Sections};
 
-pub const VERSION: u8 = 4;
+pub const VERSION: u8 = 5;
 const HEADER_LEN: usize = 4;
 
 const KIND_COMMAND: u8 = 1;
@@ -17,6 +19,9 @@ const KIND_QUERY_STATE: u8 = 2;
 const KIND_VELOCITY: u8 = 3;
 const KIND_COMMAND_RESULT: u8 = 16;
 const KIND_STATE: u8 = 17;
+const KIND_IMU: u8 = 18;
+const KIND_JOINTS: u8 = 19;
+const KIND_BATTERY: u8 = 20;
 
 const FLAG_LOCKED: u8 = 0x01;
 const FAULT_ESTOP: u8 = 1;
@@ -61,7 +66,11 @@ pub struct StateReport {
     pub fault: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "consumed right after decoding and never stored: not worth an allocation per packet"
+)]
+#[derive(Debug, PartialEq)]
 pub enum Reply {
     /// The result code, 0 is accepted (`result_text`)
     CommandResult {
@@ -72,6 +81,9 @@ pub enum Reply {
         seq: u16,
         report: StateReport,
     },
+    /// The IMU or the joints, as the text protocol's sections: both are published alike
+    Sections(Sections),
+    Battery(Battery),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +92,8 @@ pub enum DecodeError {
     State(u8),
     /// An unknown kind, or not that kind's length
     Malformed,
+    /// A measurement that is not a finite number
+    NotFinite,
 }
 
 impl fmt::Display for DecodeError {
@@ -88,6 +102,7 @@ impl fmt::Display for DecodeError {
             Self::Version(got) => write!(f, "protocol version {got}, expected {VERSION}"),
             Self::State(code) => write!(f, "unknown state code {code}"),
             Self::Malformed => write!(f, "malformed message"),
+            Self::NotFinite => write!(f, "a measurement that is not a finite number"),
         }
     }
 }
@@ -135,7 +150,82 @@ pub fn decode(datagram: &[u8]) -> Result<Reply, DecodeError> {
                 fault,
             },
         }),
+        (KIND_IMU, body) => imu(body).map(Reply::Sections),
+        (KIND_JOINTS, body) => joints(body).map(Reply::Sections),
+        (KIND_BATTERY, body) => battery(body).map(Reply::Battery),
         _ => Err(DecodeError::Malformed),
+    }
+}
+
+fn imu(body: &[u8]) -> Result<Sections, DecodeError> {
+    let [rpy, omega, acc] = f32_rows::<3, 3>(body)?;
+    Ok(Sections {
+        rpy: Some(finite(rpy)?),
+        omega: Some(finite(omega)?),
+        acc: Some(finite(acc)?),
+        ..Default::default()
+    })
+}
+
+/// In the order of `g23::protocol::JOINT_NAMES`, which is the controller's too
+fn joints(body: &[u8]) -> Result<Sections, DecodeError> {
+    let (values, errors) = body
+        .split_at_checked(4 * NUM_DOF * 4)
+        .ok_or(DecodeError::Malformed)?;
+    let [pos, vel, tau, temp] = f32_rows::<4, NUM_DOF>(values)?;
+    let errors: &[u8; NUM_DOF * 2] = errors.try_into().map_err(|_| DecodeError::Malformed)?;
+    Ok(Sections {
+        joint_pos: Some(finite(pos)?),
+        joint_vel: Some(finite(vel)?),
+        joint_tau: Some(finite(tau)?),
+        joint_temp: Some(finite(temp)?),
+        joint_err: Some(std::array::from_fn(|i| {
+            i32::from(u16::from_le_bytes([errors[i * 2], errors[i * 2 + 1]]))
+        })),
+        ..Default::default()
+    })
+}
+
+/// Voltage, current and state of charge are always measured; a temperature or a cell the BMS has
+/// not reported is NaN
+fn battery(body: &[u8]) -> Result<Battery, DecodeError> {
+    let [values] = f32_rows::<1, 13>(body)?;
+    let [voltage, current, soc] = finite([values[0], values[1], values[2]])?;
+    Ok(Battery {
+        voltage,
+        current,
+        soc,
+        temperature: mean_temperature([values[3], values[4]]),
+        charge_state: ChargeState::from_current(current),
+        cells: Some(std::array::from_fn::<_, NUM_CELLS, _>(|i| {
+            let v = values[5 + i];
+            if is_reported(v) { v } else { f32::NAN }
+        })),
+        charge: None,
+        design_capacity: None,
+    })
+}
+
+/// The body as exactly `ROWS` rows of `N` floats
+fn f32_rows<const ROWS: usize, const N: usize>(
+    body: &[u8],
+) -> Result<[[f32; N]; ROWS], DecodeError> {
+    if body.len() != ROWS * N * 4 {
+        return Err(DecodeError::Malformed);
+    }
+    Ok(std::array::from_fn(|row| {
+        std::array::from_fn(|i| {
+            let at = (row * N + i) * 4;
+            f32::from_le_bytes([body[at], body[at + 1], body[at + 2], body[at + 3]])
+        })
+    }))
+}
+
+fn finite<const N: usize>(values: [f32; N]) -> Result<[f32; N], DecodeError> {
+    if values.iter().all(|v| v.is_finite()) {
+        Ok(values)
+    } else {
+        Err(DecodeError::NotFinite)
     }
 }
 
@@ -199,7 +289,8 @@ pub fn policy_state(report: &StateReport) -> i32 {
 }
 
 /// `mode` data[1], in the vocabulary its readers know (`RobotLowLevelMode.msg`): 0 stand, 1
-/// locomotion (an RL policy), 2 lie down, 3 damping, 4 ESTOP, 5 MPC. A motion under way reads as the one it leads to.
+/// locomotion (an RL policy), 2 lie down, 3 damping, 4 ESTOP, 5 MPC. A motion under way reads as
+/// the one it leads to.
 pub fn motion_state(report: &StateReport) -> i32 {
     match report.state {
         State::StandUp | State::Stand => 0,

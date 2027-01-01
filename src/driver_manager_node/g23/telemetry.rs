@@ -21,19 +21,19 @@ use super::protocol::{self, JOINT_NAMES, NUM_DOF, Sections, Telemetry};
 // syncai_robot_state (1 Hz RobotState) and the backend's 3D model.
 const MOTOR_STATES_LOW_RATE_PERIOD: Duration = Duration::from_millis(50);
 
-/// What the telemetry thread publishes
-pub struct Publishers {
-    pub imu: Publisher<IMUState>,
-    pub motor_states: Publisher<MotorStates>,
+/// The topics a G23's telemetry goes out on
+struct Publishers {
+    imu: Publisher<IMUState>,
+    motor_states: Publisher<MotorStates>,
     // `motor_states` thinned to MOTOR_STATES_LOW_RATE_PERIOD
-    pub motor_states_low_rate: Publisher<MotorStates>,
-    pub battery_state: Publisher<BatteryState>,
+    motor_states_low_rate: Publisher<MotorStates>,
+    battery_state: Publisher<BatteryState>,
     // data[0] = policy state, data[1] = motion state (see RobotLowLevelMode.msg in syncai_common)
-    pub mode: Publisher<Int32MultiArray>,
+    mode: Publisher<Int32MultiArray>,
 }
 
 impl Publishers {
-    pub fn create(node: &Node) -> Result<Self, RclrsError> {
+    fn create(node: &Node) -> Result<Self, RclrsError> {
         Ok(Self {
             imu: node.create_publisher("imu".sensor_data_qos())?,
             motor_states: node.create_publisher("motor_states".sensor_data_qos())?,
@@ -48,33 +48,27 @@ impl Publishers {
     }
 }
 
-/// Starts the telemetry receive thread, which owns the telemetry socket and the publishers:
+/// Starts the telemetry receive thread, which owns the telemetry socket and the publisher:
 /// dropping the handle stops and joins it, which also closes the socket.
 pub fn spawn(
     socket: UdpSocket,
-    publishers: Publishers,
+    publisher: TelemetryPublisher,
     health: Arc<SensorHealth>,
-    clock: Clock,
     logger: Logger,
 ) -> io::Result<BackgroundThread> {
     socket.set_read_timeout(Some(udp::RECV_TIMEOUT))?;
     let mut telemetry = TelemetryLoop {
-        publishers,
+        publisher,
         health,
-        clock,
         logger,
-        low_rate_due: None,
     };
     BackgroundThread::spawn("telemetry", move |running| telemetry.run(&socket, running))
 }
 
 struct TelemetryLoop {
-    publishers: Publishers,
+    publisher: TelemetryPublisher,
     health: Arc<SensorHealth>,
-    clock: Clock,
     logger: Logger,
-    // When the next motor_states_low_rate message is due (None: send the next one)
-    low_rate_due: Option<Instant>,
 }
 
 impl TelemetryLoop {
@@ -101,14 +95,34 @@ impl TelemetryLoop {
             }
 
             match telemetry {
-                Some(Telemetry::Battery(battery)) => self.publish_battery(&battery),
-                Some(Telemetry::Sections(sections)) => self.publish_sections(&sections),
+                Some(Telemetry::Battery(battery)) => self.publisher.publish_battery(&battery),
+                Some(Telemetry::Sections(sections)) => self.publisher.publish_sections(&sections),
                 None => {}
             }
         }
     }
+}
 
-    fn publish_battery(&self, battery: &Battery) {
+/// Publishes a G23's telemetry, whichever protocol it arrived in (`g23_sim` uses it too)
+pub struct TelemetryPublisher {
+    publishers: Publishers,
+    clock: Clock,
+    logger: Logger,
+    // When the next motor_states_low_rate message is due (None: send the next one)
+    low_rate_due: Option<Instant>,
+}
+
+impl TelemetryPublisher {
+    pub fn create(node: &Node) -> Result<Self, RclrsError> {
+        Ok(Self {
+            publishers: Publishers::create(node)?,
+            clock: node.get_clock(),
+            logger: node.logger().clone(),
+            low_rate_due: None,
+        })
+    }
+
+    pub fn publish_battery(&self, battery: &Battery) {
         let msg = battery::battery_state_msg(battery, battery::stamp_now(&self.clock));
         self.publish(&self.publishers.battery_state, msg, "battery_state");
 
@@ -122,7 +136,7 @@ impl TelemetryLoop {
         );
     }
 
-    fn publish_sections(&mut self, s: &Sections) {
+    pub fn publish_sections(&mut self, s: &Sections) {
         // TODO: nothing acts on a JOINT_TEMP overheat (README, "Known limitations").
 
         if s.has_imu() {
