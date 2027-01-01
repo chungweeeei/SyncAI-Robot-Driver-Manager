@@ -3,7 +3,7 @@
 The boundary between ROS 2 and a robot's motion controller: one node, `driver_manager`, that turns
 `cmd_vel` and a few services into the robot's UDP protocol and its telemetry into topics. Written
 in Rust ([`rclrs`](https://github.com/ros2-rust/ros2_rust)). It drives three robots, picked by the
-`robot_protocol` parameter: `g23` (this stack's quadruped; `g23_v3` when it runs SyncAI-Robot-Control), `m20` (DEEP Robotics Lynx M20) and
+`robot_protocol` parameter: `g23` (this stack's quadruped; `g23_sim` when it runs SyncAI-Robot-Control), `m20` (DEEP Robotics Lynx M20) and
 `lite3` (DEEP Robotics Lite3).
 
 This repo is a single colcon package. SyncAI-Robot-Workspace imports it as
@@ -158,11 +158,11 @@ plateaus), treat these as a working correction, not a calibration, and keep the 
 modest (`syncai_controller`'s `controller_server_params.yaml`). Lateral and reverse are 1.0,
 unmeasured.
 
-### Driving a G23 on SyncAI-Robot-Control (`robot_protocol: g23_v3`)
+### Driving a G23 on SyncAI-Robot-Control (`robot_protocol: g23_sim`)
 
 The binary protocol v4 of `apps/controller/src/protocol.rs` in that repo, which replaces the text
 lines above; the two do not understand each other. Same two sockets and endpoint parameters.
-The controller drops any other version; the `v3` in the parameter's value is only its name.
+The controller drops any other version.
 
 | ROS call | Sent |
 | --- | --- |
@@ -187,7 +187,7 @@ takes Lma only from Stand, which the robot leaves for PPO by itself, so `"5"` is
 The hand-over to PPO follows only a stand-up asked for through this node, and does not wait for this
 node's safety lock: one engaged while the robot is standing up still ends in PPO, at zero velocity.
 
-Testing against a controller on this machine: `-p robot_protocol:=g23_v3
+Testing against a controller on this machine: `-p robot_protocol:=g23_sim
 -p telemetry_recv_ip:=127.0.0.1 -p telemetry_recv_port:=50010 -p command_target_ip:=127.0.0.1`.
 
 ### Driving a Lynx M20 (`robot_protocol: m20`)
@@ -359,7 +359,7 @@ parameters.rs / concurrency.rs   shared declare helpers / BackgroundThread, lock
 g23/              protocol, command (CommandLink), telemetry (receive thread), parameters
 m20/              protocol, link (M20Link), status (driver_status), battery, battery_forwarder, parameters
 lite3/            protocol, link (Lite3Link), parameters
-g23_v3/           protocol, command (G23V3Driver), telemetry; parameters are g23's
+g23_sim/          protocol, command (G23SimDriver), telemetry; parameters are g23's
 ```
 
 | Work | Runs on |

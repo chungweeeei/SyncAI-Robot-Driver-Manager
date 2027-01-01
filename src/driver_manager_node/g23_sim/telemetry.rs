@@ -10,7 +10,7 @@ use super::super::LOG_THROTTLE;
 use super::super::concurrency::BackgroundThread;
 use super::super::health::SensorHealth;
 use super::super::udp;
-use super::command::G23V3Driver;
+use super::command::G23SimDriver;
 use super::protocol::{self, Reply, StateReport};
 
 /// The same topic and QoS as the text protocol's (`g23/telemetry.rs`)
@@ -24,7 +24,7 @@ pub fn create_mode(node: &Node) -> Result<Publisher<Int32MultiArray>, RclrsError
 pub fn spawn(
     socket: UdpSocket,
     mode: Publisher<Int32MultiArray>,
-    driver: Arc<G23V3Driver>,
+    driver: Arc<G23SimDriver>,
     health: Arc<SensorHealth>,
     logger: Logger,
 ) -> io::Result<BackgroundThread> {

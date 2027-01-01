@@ -15,7 +15,7 @@ use rclrs::*;
 use super::driver::Robot;
 use super::g23::parameters::G23Parameters;
 use super::health::SensorHealth;
-use command::G23V3Driver;
+use command::G23SimDriver;
 
 /// Declares the endpoints, opens both sockets and starts the telemetry thread
 pub fn open(node: &Node, health: &Arc<SensorHealth>) -> Result<Robot, Box<dyn Error>> {
@@ -25,7 +25,7 @@ pub fn open(node: &Node, health: &Arc<SensorHealth>) -> Result<Robot, Box<dyn Er
         .map_err(|e| format!("failed to open UDP telemetry socket: {e}"))?;
     let command_addr = parameters.command_addr()?;
     let driver = Arc::new(
-        G23V3Driver::connect(command_addr, Arc::clone(health), node.logger().clone())
+        G23SimDriver::connect(command_addr, Arc::clone(health), node.logger().clone())
             .map_err(|e| format!("failed to open UDP command socket: {e}"))?,
     );
     log_info!(

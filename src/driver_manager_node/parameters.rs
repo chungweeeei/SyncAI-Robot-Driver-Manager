@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::health::Thresholds;
 
-/// `robot_protocol`: which robot this node drives, `"g23"` (default), `"g23_v3"` (a G23 on
+/// `robot_protocol`: which robot this node drives, `"g23"` (default), `"g23_sim"` (a G23 on
 /// SyncAI-Robot-Control), `"m20"` or `"lite3"`.
 /// Read-only and declared first, because it decides everything else that exists: which
 /// `RobotDriver`, which sockets and threads, and which parameters.
@@ -22,7 +22,7 @@ pub struct RobotProtocol {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protocol {
     G23,
-    G23V3,
+    G23Sim,
     M20,
     Lite3,
 }
@@ -33,11 +33,11 @@ impl FromStr for Protocol {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "g23" => Ok(Self::G23),
-            "g23_v3" => Ok(Self::G23V3),
+            "g23_sim" => Ok(Self::G23Sim),
             "m20" => Ok(Self::M20),
             "lite3" => Ok(Self::Lite3),
             other => Err(format!(
-                "invalid robot_protocol '{other}' (g23, g23_v3, m20 or lite3)"
+                "invalid robot_protocol '{other}' (g23, g23_sim, m20 or lite3)"
             )),
         }
     }
@@ -50,7 +50,7 @@ impl RobotProtocol {
                 node,
                 "robot_protocol",
                 "g23",
-                "robot to drive: g23, g23_v3, m20 or lite3",
+                "robot to drive: g23, g23_sim, m20 or lite3",
             )?,
         })
     }

@@ -2,7 +2,7 @@ mod battery;
 mod concurrency;
 mod driver;
 mod g23;
-mod g23_v3;
+mod g23_sim;
 mod health;
 mod lite3;
 mod m20;
@@ -66,7 +66,7 @@ impl DriverManagerNode {
         // The one place that knows which robot this is: everything after it talks to `driver`
         let (driver, robot_background) = match robot_protocol.protocol()? {
             Protocol::G23 => g23::open(&node, &health)?,
-            Protocol::G23V3 => g23_v3::open(&node, &health)?,
+            Protocol::G23Sim => g23_sim::open(&node, &health)?,
             Protocol::M20 => m20::open(&node, &health)?,
             Protocol::Lite3 => lite3::open(&node, &health)?,
         };

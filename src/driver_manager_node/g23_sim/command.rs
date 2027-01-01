@@ -32,7 +32,7 @@ const RESULT_NOT_ALLOWED_IN_STATE: u8 = 2;
 /// forwarded once per message and not answered: the controller itself counts one older than 0.3 s
 /// as zero. It is sent as asked: this controller takes real m/s and rad/s, and the text gait's
 /// `scale_*` gains would make it overspeed.
-pub struct G23V3Driver {
+pub struct G23SimDriver {
     command: CommandSocket,
     seq: AtomicU16,
     /// One exchange at a time: two threads reading the socket would take each other's replies
@@ -41,7 +41,7 @@ pub struct G23V3Driver {
     walk_once_standing: AtomicBool,
 }
 
-impl G23V3Driver {
+impl G23SimDriver {
     pub fn connect(
         target: SocketAddr,
         health: Arc<SensorHealth>,
@@ -149,7 +149,7 @@ impl G23V3Driver {
     }
 }
 
-impl RobotDriver for G23V3Driver {
+impl RobotDriver for G23SimDriver {
     fn set_velocity(&self, vx: f64, vy: f64, wz: f64) {
         let datagram = protocol::velocity(self.next_seq(), [vx, vy, wz]);
         self.command.send(&datagram, "Velocity");

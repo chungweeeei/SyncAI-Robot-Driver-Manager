@@ -3,13 +3,13 @@ use std::thread::{self, JoinHandle};
 
 use super::*;
 
-fn driver(target: SocketAddr) -> G23V3Driver {
-    G23V3Driver::connect(target, Arc::default(), Logger::default()).unwrap()
+fn driver(target: SocketAddr) -> G23SimDriver {
+    G23SimDriver::connect(target, Arc::default(), Logger::default()).unwrap()
 }
 
 /// A controller that gives `answers` in turn, one per request, each the reply after its header's
 /// sequence number; returns the requests' bytes without it
-fn controller(answers: Vec<Vec<(u8, Vec<u8>)>>) -> (G23V3Driver, JoinHandle<Vec<Vec<u8>>>) {
+fn controller(answers: Vec<Vec<(u8, Vec<u8>)>>) -> (G23SimDriver, JoinHandle<Vec<Vec<u8>>>) {
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     socket
         .set_read_timeout(Some(Duration::from_secs(2)))
