@@ -10,20 +10,23 @@ use std::sync::Arc;
 use super::driver::{ESTOP_KEY, RobotDriver, VelocityGains};
 use super::safety::SafetyLock;
 
-/// The services share one worker: they run one at a time, but concurrently with cmd_vel.
+/// The services share one worker, but for set_policy_mode: the G23 may take a second to switch, and
+/// the ESTOP and the safety lock must not wait for it. Both run concurrently with cmd_vel.
 ///
 /// Nothing here knows which robot it serves (`driver.rs`).
 pub struct Services {
     _worker: Worker<ServiceContext>,
+    _policy_worker: Worker<ServiceContext>,
     _set_policy: WorkerService<SetPolicyMode, ServiceContext>,
     _set_motion_key: WorkerService<SetMotionKey, ServiceContext>,
     _set_speed_scale: WorkerService<SetSpeedScale, ServiceContext>,
     _set_safety_lock: WorkerService<SetBool, ServiceContext>,
 }
 
-/// Payload of the services worker; every callback receives `&mut ServiceContext`.
+/// Payload of both workers; every callback receives `&mut ServiceContext`.
 ///
 /// Everything in it is thread-safe, because cmd_vel and the monitor thread use some of it too.
+#[derive(Clone)]
 pub struct ServiceContext {
     pub driver: Arc<dyn RobotDriver>,
     pub safety: Arc<SafetyLock>,
@@ -32,10 +35,11 @@ pub struct ServiceContext {
 
 impl Services {
     pub fn create(node: &Node, context: ServiceContext) -> Result<Self, RclrsError> {
+        let policy_worker = node.create_worker(context.clone());
         let worker = node.create_worker(context);
 
         Ok(Self {
-            _set_policy: worker.create_service::<SetPolicyMode, _>(
+            _set_policy: policy_worker.create_service::<SetPolicyMode, _>(
                 "set_policy_mode",
                 |ctx: &mut ServiceContext, req: SetPolicyMode_Request| {
                     set_policy_mode(&*ctx.driver, &ctx.safety, req.mode)
@@ -68,6 +72,7 @@ impl Services {
                 },
             )?,
             _worker: worker,
+            _policy_worker: policy_worker,
         })
     }
 }

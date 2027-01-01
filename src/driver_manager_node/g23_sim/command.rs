@@ -1,19 +1,27 @@
 use std::io;
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use rclrs::*;
 
+use super::super::concurrency::lock;
 use super::super::driver::RobotDriver;
 use super::super::health::SensorHealth;
 use super::super::udp::CommandSocket;
-use super::protocol::{self, Command, Reply, StateReport};
+use super::protocol::{self, Command, Reply, State, StateReport};
 
 /// How long a request waits for its reply. The controller answers within its 1 ms tick; two
 /// requests in a row must still fit in charge.xml's 500 ms `server_timeout`.
 const REPLY_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// How long a policy switch is asked for again while the controller refuses it: it takes one only
+/// 0.5 s after the last velocity that asked it to move, and the stair mode, which has just braked,
+/// does not read the answer and would climb on the wrong policy.
+const SWITCH_TIMEOUT: Duration = Duration::from_secs(1);
+const SWITCH_RETRY: Duration = Duration::from_millis(50);
 
 const RESULT_ACCEPTED: u8 = 0;
 const RESULT_NOT_ALLOWED_IN_STATE: u8 = 2;
@@ -24,12 +32,16 @@ const RESULT_NOT_ALLOWED_IN_STATE: u8 = 2;
 /// forwarded once per message and not answered: the controller itself counts one older than 0.3 s
 /// as zero. It is sent as asked: this controller takes real m/s and rad/s, and the text gait's
 /// `scale_*` gains would make it overspeed.
-pub struct G23V3Driver {
+pub struct G23SimDriver {
     command: CommandSocket,
     seq: AtomicU16,
+    /// One exchange at a time: two threads reading the socket would take each other's replies
+    exchanging: Mutex<()>,
+    /// A stand-up was asked for, and the policy is to take over once the robot stands
+    walk_once_standing: AtomicBool,
 }
 
-impl G23V3Driver {
+impl G23SimDriver {
     pub fn connect(
         target: SocketAddr,
         health: Arc<SensorHealth>,
@@ -40,6 +52,8 @@ impl G23V3Driver {
         Ok(Self {
             command,
             seq: AtomicU16::new(0),
+            exchanging: Mutex::new(()),
+            walk_once_standing: AtomicBool::new(false),
         })
     }
 
@@ -74,6 +88,21 @@ impl G23V3Driver {
         }
     }
 
+    /// Hands a robot this node stood up to PPO, from the telemetry thread. The controller waits in
+    /// Stand, where it takes no velocity; the text gait went on by itself, and the backend's
+    /// stand-up step and charge.xml wait for that. A stand-up asked for elsewhere (`syncai_ctl`) is
+    /// left alone. `None` when there is nothing to do.
+    pub fn on_state(&self, report: &StateReport) -> Option<Result<(), String>> {
+        match report.state {
+            State::Damping => self.walk_once_standing.store(false, Ordering::Relaxed),
+            State::Stand if self.walk_once_standing.swap(false, Ordering::Relaxed) => {
+                return Some(self.request(Command::Ppo));
+            }
+            _ => {}
+        }
+        None
+    }
+
     fn query_state(&self) -> Result<StateReport, String> {
         let seq = self.next_seq();
         self.exchange(
@@ -89,14 +118,15 @@ impl G23V3Driver {
         )
     }
 
-    /// Sends a request and returns what `pick` takes from its reply. The services share one
-    /// worker, so two exchanges never overlap; `pick` skips the late reply of one that timed out.
+    /// Sends a request and returns what `pick` takes from its reply; it skips the late reply of
+    /// an exchange that timed out.
     fn exchange<T>(
         &self,
         datagram: &[u8],
         what: impl std::fmt::Debug,
         pick: impl Fn(Reply) -> Option<T>,
     ) -> Result<T, String> {
+        let _one_at_a_time = lock(&self.exchanging);
         // A cmd_vel sent while the controller was down leaves its ECONNREFUSED on the socket,
         // and the next send would report that instead of sending: an ESTOP must not be lost to it
         let _ = self.command.socket.take_error();
@@ -119,7 +149,7 @@ impl G23V3Driver {
     }
 }
 
-impl RobotDriver for G23V3Driver {
+impl RobotDriver for G23SimDriver {
     fn set_velocity(&self, vx: f64, vy: f64, wz: f64) {
         let datagram = protocol::velocity(self.next_seq(), [vx, vy, wz]);
         self.command.send(&datagram, "Velocity");
@@ -128,16 +158,34 @@ impl RobotDriver for G23V3Driver {
     fn send_motion_key(&self, key: &str) -> Result<(), String> {
         let command =
             protocol::command_for_key(key).ok_or_else(|| format!("Unknown motion key '{key}'"))?;
-        self.request(command)
+        self.request(command)?;
+        self.walk_once_standing
+            .store(command == Command::StandUp, Ordering::Relaxed);
+        Ok(())
     }
 
+    /// Blocks for up to `SWITCH_TIMEOUT`, without holding up another call meanwhile
     fn set_policy_mode(&self, mode: u8) -> Result<String, String> {
-        Err(format!(
-            "Policy mode {mode} is not supported by this controller (it has no RL policies)"
-        ))
+        let command = protocol::command_for_policy(mode).ok_or_else(|| {
+            format!("Policy mode {mode} is not supported by this controller (0 PPO, 1 HIMLOCO)")
+        })?;
+        let deadline = Instant::now() + SWITCH_TIMEOUT;
+        loop {
+            let refusal = match self.request(command) {
+                Ok(()) => return Ok(format!("{command:?} is in charge")),
+                Err(refusal) => refusal,
+            };
+            let walking = self
+                .query_state()
+                .is_ok_and(|report| matches!(report.state, State::Ppo | State::HimLoco));
+            if !walking || Instant::now() >= deadline {
+                return Err(refusal);
+            }
+            thread::sleep(SWITCH_RETRY);
+        }
     }
 
-    /// Nothing is ever sent for a policy mode; held back anyway, as on the M20
+    /// It changes how the robot moves, so the lock holds it back like a motion key
     fn locks_policy_mode(&self) -> bool {
         true
     }

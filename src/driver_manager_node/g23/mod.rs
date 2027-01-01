@@ -17,7 +17,7 @@ use super::driver::{Robot, RobotDriver, VelocityGains};
 use super::health::SensorHealth;
 use command::CommandLink;
 use parameters::{G23Parameters, VelocityScale};
-use telemetry::Publishers;
+use telemetry::TelemetryPublisher;
 
 /// The G23 behind the ROS interface: every call is one ASCII command on the command socket.
 ///
@@ -31,7 +31,7 @@ pub struct G23Driver {
 }
 
 /// What a G23 keeps alive besides its driver: the telemetry thread (which owns the telemetry
-/// socket and the publishers) and the endpoint parameters, which are undeclared when dropped.
+/// socket and the publisher) and the endpoint parameters, which are undeclared when dropped.
 struct Background {
     _telemetry: BackgroundThread,
     _parameters: G23Parameters,
@@ -69,9 +69,8 @@ pub fn open(node: &Node, health: &Arc<SensorHealth>) -> Result<Robot, Box<dyn Er
     });
     let telemetry = telemetry::spawn(
         telemetry_socket,
-        Publishers::create(node)?,
+        TelemetryPublisher::create(node)?,
         Arc::clone(health),
-        node.get_clock(),
         node.logger().clone(),
     )?;
 

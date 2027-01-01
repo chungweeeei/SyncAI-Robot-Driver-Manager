@@ -3,7 +3,7 @@
 The boundary between ROS 2 and a robot's motion controller: one node, `driver_manager`, that turns
 `cmd_vel` and a few services into the robot's UDP protocol and its telemetry into topics. Written
 in Rust ([`rclrs`](https://github.com/ros2-rust/ros2_rust)). It drives three robots, picked by the
-`robot_protocol` parameter: `g23` (this stack's quadruped; `g23_v3` when it runs SyncAI-Robot-Control), `m20` (DEEP Robotics Lynx M20) and
+`robot_protocol` parameter: `g23` (this stack's quadruped; `g23_sim` when it runs SyncAI-Robot-Control), `m20` (DEEP Robotics Lynx M20) and
 `lite3` (DEEP Robotics Lite3).
 
 This repo is a single colcon package. SyncAI-Robot-Workspace imports it as
@@ -57,11 +57,11 @@ All names are relative (under `/<robot_id>`), except the M20's vendor topics.
 
 | Publishes | Type | QoS | Robots |
 | --- | --- | --- | --- |
-| `battery_state` | `sensor_msgs/BatteryState` | reliable, depth 10 | G23 (`g23`), M20 |
+| `battery_state` | `sensor_msgs/BatteryState` | reliable, depth 10 | G23 (both protocols), M20 |
 | `safety_locked` | `std_msgs/Bool` | latched | all |
-| `imu` | `syncai_common/IMUState` (`timestamp` in **nanoseconds**) | sensor data | G23 (`g23`) |
-| `motor_states` | `syncai_common/MotorStates`, at the telemetry rate (~200 Hz) | sensor data | G23 (`g23`) |
-| `motor_states_low_rate` | the same thinned to 20 Hz, for `syncai_robot_state` and the backend | sensor data | G23 (`g23`) |
+| `imu` | `syncai_common/IMUState` (`timestamp` in **nanoseconds**) | sensor data | G23 (both protocols) |
+| `motor_states` | `syncai_common/MotorStates`, at the telemetry rate (~200 Hz) | sensor data | G23 (both protocols) |
+| `motor_states_low_rate` | the same thinned to 20 Hz, for `syncai_robot_state` and the backend | sensor data | G23 (both protocols) |
 | `mode` | `std_msgs/Int32MultiArray`: `[policy state, motion state]` | reliable, depth 10 | G23 (both protocols) |
 | `charge_status` | `std_msgs/UInt8` ("Driving a Lynx M20") | latched | M20 |
 | `driver_status` | `syncai_common/DriverStatus` ("What the M20 says of its own health") | latched | M20 |
@@ -158,30 +158,46 @@ plateaus), treat these as a working correction, not a calibration, and keep the 
 modest (`syncai_controller`'s `controller_server_params.yaml`). Lateral and reverse are 1.0,
 unmeasured.
 
-### Driving a G23 on SyncAI-Robot-Control (`robot_protocol: g23_v3`)
+### Driving a G23 on SyncAI-Robot-Control (`robot_protocol: g23_sim`)
 
-The binary protocol v3 of `apps/controller/src/protocol.rs` in that repo, which replaces the text
-lines above; the two do not understand each other. Same two sockets and endpoint parameters.
+What drives the simulated robot (SyncAI-Robot-Simulation); a real G23 runs the text controller
+above. It is the binary protocol v5 of `apps/controller/src/protocol.rs` in that repo, over the same
+two sockets and endpoint parameters. Each side drops any other version, an ESTOP included: update the
+two together.
 
 | ROS call | Sent |
 | --- | --- |
-| `cmd_vel` | Velocity, in m/s and rad/s **as asked: no `scale_*`** (they correct the text gait). Once per message; the controller counts one older than 0.3 s as zero, so publish at 10 Hz or more. Used only in the LMA |
-| `set_motion_key` | `"0"` StandUp, `"1"` and `"5"` Lma (its one gait), `"2"` LieDown, `"3"` Damping, `"4"` EStop |
+| `cmd_vel` | Velocity, in m/s and rad/s **as asked: no `scale_*`** (they correct the text gait). Once per message; the controller counts one older than 0.3 s as zero, so publish at 10 Hz or more. Used only in Ppo, HimLoco and the LMA |
+| `set_motion_key` | `"0"` StandUp, then Ppo once it stands; `"1"` Ppo, `"2"` LieDown, `"3"` Damping, `"4"` EStop, `"5"` Lma |
 | `set_safety_lock false` | ResetSafety. When it is not taken the call fails and this node's lock stays as it was |
-| `set_policy_mode`, `set_speed_scale` | nothing; `success: false` |
+| `set_policy_mode` | 0 Ppo, 1 HimLoco. The controller refuses to switch until 0.5 s after the last velocity that moved it, so it is asked again for up to 1 s; `success: true` means the policy is in charge |
+| `set_speed_scale` | nothing; `success: false` |
 
 **A motion key is answered**: `success: false` carries the controller's reason (its safety lock, a
-joint out of range, the LMA not configured), or `No answer from the controller` after 200 ms. A key
+joint out of range, the policy not configured), or `No answer from the controller` after 200 ms. A key
 for the state it is already in succeeds. `success: true` means taken, not finished: watch `mode`.
 
-The controller reports only its state (20 Hz), published on `mode` as `[-1, motion state]` in
-`RobotLowLevelMode.msg`'s numbers: 0 standing (up), 2 lying (down), 3 damping, 4 damping after an
-ESTOP, 5 LMA. Its own safety lock and the fault behind it are only logged. **Not published**, since
-the controller does not send them: `imu`, `motor_states`, `motor_states_low_rate`, `battery_state`.
-charge.xml therefore cannot finish (`WaitForCharging`), nor can its retry, which waits for motion
-state 1 after standing up.
+Telemetry arrives on `telemetry_recv_*`, one message per datagram:
 
-Testing against a controller on this machine: `-p robot_protocol:=g23_v3
+| Message | Published as |
+| --- | --- |
+| State (20 Hz) | `mode` |
+| Imu (200 Hz) | `imu`; the quaternion is derived from RPY, as on the text protocol |
+| Joints (200 Hz) | `motor_states`, and `motor_states_low_rate` |
+| Battery (1 Hz) | `battery_state`; NaN for a cell the BMS has not reported |
+
+The controller sends none of the last three while the device behind it is not reporting, so the
+topic stops rather than repeating an old value. `mode` is `[policy, motion state]` in
+`RobotLowLevelMode.msg`'s numbers: policy 0 PPO, 1 HIMLOCO, -1 neither; motion 0 standing (up), 1
+walking on a policy, 2 lying (down), 3 damping, 4 damping after an ESTOP, 5 LMA. Its own safety lock and the fault behind it are only logged.
+
+charge.xml cannot run: it enters the MPC, and the controller takes Lma only from Stand, which the
+robot leaves for PPO by itself, so `"5"` is refused.
+
+The hand-over to PPO follows only a stand-up asked for through this node, and does not wait for this
+node's safety lock: one engaged while the robot is standing up still ends in PPO, at zero velocity.
+
+Testing against a controller on this machine: `-p robot_protocol:=g23_sim
 -p telemetry_recv_ip:=127.0.0.1 -p telemetry_recv_port:=50010 -p command_target_ip:=127.0.0.1`.
 
 ### Driving a Lynx M20 (`robot_protocol: m20`)
@@ -353,13 +369,14 @@ parameters.rs / concurrency.rs   shared declare helpers / BackgroundThread, lock
 g23/              protocol, command (CommandLink), telemetry (receive thread), parameters
 m20/              protocol, link (M20Link), status (driver_status), battery, battery_forwarder, parameters
 lite3/            protocol, link (Lite3Link), parameters
-g23_v3/           protocol, command (G23V3Driver), telemetry; parameters are g23's
+g23_sim/          protocol, command (G23SimDriver), telemetry; parameters are g23's
 ```
 
 | Work | Runs on |
 | --- | --- |
 | `cmd_vel` | its own rclrs Worker |
-| The four services | one shared Worker: one at a time, concurrent with cmd_vel |
+| `set_policy_mode` | its own Worker: a G23 may take 1 s to switch, and an ESTOP must not wait |
+| The other three services | one shared Worker: one at a time, concurrent with cmd_vel |
 | G23 telemetry | a `std::thread` |
 | M20 / Lite3 send and receive | two `std::thread`s in the link |
 | M20 battery | its own Worker |
