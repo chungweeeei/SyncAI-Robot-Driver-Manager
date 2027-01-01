@@ -160,26 +160,32 @@ unmeasured.
 
 ### Driving a G23 on SyncAI-Robot-Control (`robot_protocol: g23_v3`)
 
-The binary protocol v3 of `apps/controller/src/protocol.rs` in that repo, which replaces the text
+The binary protocol v4 of `apps/controller/src/protocol.rs` in that repo, which replaces the text
 lines above; the two do not understand each other. Same two sockets and endpoint parameters.
+The controller drops any other version; the `v3` in the parameter's value is only its name.
 
 | ROS call | Sent |
 | --- | --- |
-| `cmd_vel` | Velocity, in m/s and rad/s **as asked: no `scale_*`** (they correct the text gait). Once per message; the controller counts one older than 0.3 s as zero, so publish at 10 Hz or more. Used only in the LMA |
-| `set_motion_key` | `"0"` StandUp, `"1"` and `"5"` Lma (its one gait), `"2"` LieDown, `"3"` Damping, `"4"` EStop |
+| `cmd_vel` | Velocity, in m/s and rad/s **as asked: no `scale_*`** (they correct the text gait). Once per message; the controller counts one older than 0.3 s as zero, so publish at 10 Hz or more. Used only in Ppo, HimLoco and the LMA |
+| `set_motion_key` | `"0"` StandUp, then Ppo once it stands; `"1"` Ppo, `"2"` LieDown, `"3"` Damping, `"4"` EStop, `"5"` Lma |
 | `set_safety_lock false` | ResetSafety. When it is not taken the call fails and this node's lock stays as it was |
-| `set_policy_mode`, `set_speed_scale` | nothing; `success: false` |
+| `set_policy_mode` | 0 Ppo, 1 HimLoco. The controller refuses to switch until 0.5 s after the last velocity that moved it, so it is asked again for up to 1 s; `success: true` means the policy is in charge |
+| `set_speed_scale` | nothing; `success: false` |
 
 **A motion key is answered**: `success: false` carries the controller's reason (its safety lock, a
-joint out of range, the LMA not configured), or `No answer from the controller` after 200 ms. A key
+joint out of range, the policy not configured), or `No answer from the controller` after 200 ms. A key
 for the state it is already in succeeds. `success: true` means taken, not finished: watch `mode`.
 
-The controller reports only its state (20 Hz), published on `mode` as `[-1, motion state]` in
-`RobotLowLevelMode.msg`'s numbers: 0 standing (up), 2 lying (down), 3 damping, 4 damping after an
+The controller reports only its state (20 Hz), published on `mode` as `[policy, motion state]` in
+`RobotLowLevelMode.msg`'s numbers: policy 0 PPO, 1 HIMLOCO, -1 neither; motion 0 standing (up), 1
+walking on a policy, 2 lying (down), 3 damping, 4 damping after an
 ESTOP, 5 LMA. Its own safety lock and the fault behind it are only logged. **Not published**, since
 the controller does not send them: `imu`, `motor_states`, `motor_states_low_rate`, `battery_state`.
-charge.xml therefore cannot finish (`WaitForCharging`), nor can its retry, which waits for motion
-state 1 after standing up.
+charge.xml therefore cannot finish (`WaitForCharging`). Nor can it enter the MPC: the controller
+takes Lma only from Stand, which the robot leaves for PPO by itself, so `"5"` is refused.
+
+The hand-over to PPO follows only a stand-up asked for through this node, and does not wait for this
+node's safety lock: one engaged while the robot is standing up still ends in PPO, at zero velocity.
 
 Testing against a controller on this machine: `-p robot_protocol:=g23_v3
 -p telemetry_recv_ip:=127.0.0.1 -p telemetry_recv_port:=50010 -p command_target_ip:=127.0.0.1`.
@@ -359,7 +365,8 @@ g23_v3/           protocol, command (G23V3Driver), telemetry; parameters are g23
 | Work | Runs on |
 | --- | --- |
 | `cmd_vel` | its own rclrs Worker |
-| The four services | one shared Worker: one at a time, concurrent with cmd_vel |
+| `set_policy_mode` | its own Worker: a G23 may take 1 s to switch, and an ESTOP must not wait |
+| The other three services | one shared Worker: one at a time, concurrent with cmd_vel |
 | G23 telemetry | a `std::thread` |
 | M20 / Lite3 send and receive | two `std::thread`s in the link |
 | M20 battery | its own Worker |

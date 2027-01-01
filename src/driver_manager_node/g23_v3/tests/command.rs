@@ -22,7 +22,7 @@ fn controller(answers: Vec<Vec<(u8, Vec<u8>)>>) -> (G23V3Driver, JoinHandle<Vec<
             let (n, from) = socket.recv_from(&mut buf).unwrap();
             requests.push([&buf[1..2], &buf[4..n]].concat());
             for (kind, body) in replies {
-                let reply = [&[3, kind, buf[2], buf[3]], body.as_slice()].concat();
+                let reply = [&[4, kind, buf[2], buf[3]], body.as_slice()].concat();
                 socket.send_to(&reply, from).unwrap();
             }
         }
@@ -65,6 +65,62 @@ fn a_key_for_the_state_it_is_in_is_ok() {
 }
 
 #[test]
+fn a_policy_switch_is_asked_again_until_the_robot_has_stopped() {
+    // Refused walking in PPO (each refusal is followed by the two state queries), then taken
+    let refused = [result(2), state(6), state(6)];
+    let (driver, controller) = controller([refused.as_slice(), &refused, &[result(0)]].concat());
+    assert!(driver.set_policy_mode(1).is_ok());
+    let commands: Vec<_> = controller
+        .join()
+        .unwrap()
+        .into_iter()
+        .filter(|request| request[0] == 1)
+        .collect();
+    assert_eq!(commands, [[1, 11], [1, 11], [1, 11]]);
+}
+
+#[test]
+fn a_policy_switch_is_not_asked_again_when_not_walking() {
+    let (driver, controller) = controller(vec![result(1), state(4)]);
+    assert!(driver.set_policy_mode(1).is_err());
+    assert_eq!(controller.join().unwrap().len(), 2);
+}
+
+#[test]
+fn ppo_takes_over_once_after_a_stand_up_asked_for_here() {
+    let report = |state| StateReport {
+        state,
+        locked: false,
+        fault: 0,
+    };
+    let (driver, controller) = controller(vec![result(0), result(0)]);
+    // Stood up by someone else
+    assert_eq!(driver.on_state(&report(State::Stand)), None);
+    driver.send_motion_key("0").unwrap();
+    assert_eq!(driver.on_state(&report(State::StandUp)), None);
+    assert_eq!(driver.on_state(&report(State::Stand)), Some(Ok(())));
+    assert_eq!(driver.on_state(&report(State::Stand)), None);
+    assert_eq!(controller.join().unwrap(), [[1, 1], [1, 10]]);
+}
+
+#[test]
+fn a_stand_up_that_failed_or_was_countermanded_does_not_walk_later() {
+    let report = |state| StateReport {
+        state,
+        locked: false,
+        fault: 0,
+    };
+    let (driver, controller) = controller(vec![result(0), result(0), result(0)]);
+    driver.send_motion_key("0").unwrap();
+    assert_eq!(driver.on_state(&report(State::Damping)), None);
+    assert_eq!(driver.on_state(&report(State::Stand)), None);
+    driver.send_motion_key("0").unwrap();
+    driver.send_motion_key("2").unwrap();
+    assert_eq!(driver.on_state(&report(State::Stand)), None);
+    controller.join().unwrap();
+}
+
+#[test]
 fn no_answer_is_an_error() {
     let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
     let driver = driver(silent.local_addr().unwrap());
@@ -80,7 +136,7 @@ fn a_late_reply_is_not_taken_for_the_next_one() {
 
     let mut buf = [0u8; 64];
     let (_, from) = socket.recv_from(&mut buf).unwrap();
-    socket.send_to(&[3, 16, buf[2], buf[3], 0], from).unwrap();
+    socket.send_to(&[4, 16, buf[2], buf[3], 0], from).unwrap();
     assert!(driver.send_motion_key("0").is_err());
 }
 
@@ -111,7 +167,7 @@ fn velocity_is_sent_unscaled_and_other_calls_send_nothing() {
         .unwrap();
     let driver = driver(socket.local_addr().unwrap());
     assert!(driver.send_motion_key("9").is_err());
-    assert!(driver.set_policy_mode(0).is_err());
+    assert!(driver.set_policy_mode(2).is_err());
     driver.set_velocity(0.5, 0.0, 0.0);
 
     let mut buf = [0u8; 64];

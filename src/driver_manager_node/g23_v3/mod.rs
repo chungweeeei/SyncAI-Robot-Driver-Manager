@@ -24,8 +24,10 @@ pub fn open(node: &Node, health: &Arc<SensorHealth>) -> Result<Robot, Box<dyn Er
     let telemetry_socket = UdpSocket::bind(telemetry_addr)
         .map_err(|e| format!("failed to open UDP telemetry socket: {e}"))?;
     let command_addr = parameters.command_addr()?;
-    let driver = G23V3Driver::connect(command_addr, Arc::clone(health), node.logger().clone())
-        .map_err(|e| format!("failed to open UDP command socket: {e}"))?;
+    let driver = Arc::new(
+        G23V3Driver::connect(command_addr, Arc::clone(health), node.logger().clone())
+            .map_err(|e| format!("failed to open UDP command socket: {e}"))?,
+    );
     log_info!(
         node.logger(),
         "[DriverManagerNode] G23 (binary protocol v{}): telemetry on {}, command to {}",
@@ -36,10 +38,11 @@ pub fn open(node: &Node, health: &Arc<SensorHealth>) -> Result<Robot, Box<dyn Er
     let telemetry = telemetry::spawn(
         telemetry_socket,
         telemetry::create_mode(node)?,
+        Arc::clone(&driver),
         Arc::clone(health),
         node.logger().clone(),
     )?;
     // Dropped in order: the thread first, then the parameters it was opened with
     let background: Box<dyn Any> = Box::new((telemetry, parameters));
-    Ok((Arc::new(driver), background))
+    Ok((driver, background))
 }

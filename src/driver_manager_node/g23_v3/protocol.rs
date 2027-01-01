@@ -1,4 +1,4 @@
-//! SyncAI-Robot-Control's binary protocol, version 3: pure functions between bytes and what the
+//! SyncAI-Robot-Control's binary protocol, version 4: pure functions between bytes and what the
 //! node is asked to. The specification is that repo's `apps/controller/src/protocol.rs`; this is
 //! the subset the ROS interface needs.
 //!
@@ -9,7 +9,7 @@ use std::fmt;
 
 use super::super::driver::ESTOP_KEY;
 
-pub const VERSION: u8 = 3;
+pub const VERSION: u8 = 4;
 const HEADER_LEN: usize = 4;
 
 const KIND_COMMAND: u8 = 1;
@@ -29,8 +29,11 @@ pub enum Command {
     Damping = 3,
     EStop = 4,
     ResetSafety = 5,
-    /// The MPC + WBC gait: the only state that takes a velocity
+    /// The MPC + WBC gait, taken only from Stand
     Lma = 6,
+    /// The RL policies, taken from Stand or once stopped in the other one
+    Ppo = 10,
+    HimLoco = 11,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +46,8 @@ pub enum State {
     LieDown = 3,
     Damping = 4,
     Lma = 5,
+    Ppo = 6,
+    HimLoco = 7,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,19 +147,30 @@ fn state_from_code(code: u8) -> Option<State> {
         3 => State::LieDown,
         4 => State::Damping,
         5 => State::Lma,
+        6 => State::Ppo,
+        7 => State::HimLoco,
         _ => return None,
     })
 }
 
-/// `set_motion_key` -> command. This controller has one gait, so "1" (locomotion) and "5" (MPC)
-/// both ask for it.
+/// `set_motion_key` -> command. "1" (locomotion) is the policy the robot also stands up into.
 pub fn command_for_key(key: &str) -> Option<Command> {
     match key {
         "0" => Some(Command::StandUp),
-        "1" | "5" => Some(Command::Lma),
+        "1" => Some(Command::Ppo),
         "2" => Some(Command::LieDown),
         "3" => Some(Command::Damping),
+        "5" => Some(Command::Lma),
         ESTOP_KEY => Some(Command::EStop),
+        _ => None,
+    }
+}
+
+/// `set_policy_mode` -> command, in `SetPolicyMode.srv`'s numbers
+pub fn command_for_policy(mode: u8) -> Option<Command> {
+    match mode {
+        0 => Some(Command::Ppo),
+        1 => Some(Command::HimLoco),
         _ => None,
     }
 }
@@ -167,11 +183,23 @@ pub fn already_done(command: Command, state: State) -> bool {
         (Command::StandUp, State::StandUp | State::Stand)
             | (Command::LieDown, State::LieDown | State::Idle)
             | (Command::Lma, State::Lma)
+            | (Command::Ppo, State::Ppo)
+            | (Command::HimLoco, State::HimLoco)
     )
 }
 
-/// `mode` data[1], in the vocabulary its readers know (`RobotLowLevelMode.msg`): 0 stand, 2 lie
-/// down, 3 damping, 4 ESTOP, 5 MPC. A motion under way reads as the one it leads to.
+/// `mode` data[0], the RL policy in charge, in `set_policy_mode`'s numbers; -1 when none is, as 0
+/// would read as PPO
+pub fn policy_state(report: &StateReport) -> i32 {
+    match report.state {
+        State::Ppo => 0,
+        State::HimLoco => 1,
+        _ => -1,
+    }
+}
+
+/// `mode` data[1], in the vocabulary its readers know (`RobotLowLevelMode.msg`): 0 stand, 1
+/// locomotion (an RL policy), 2 lie down, 3 damping, 4 ESTOP, 5 MPC. A motion under way reads as the one it leads to.
 pub fn motion_state(report: &StateReport) -> i32 {
     match report.state {
         State::StandUp | State::Stand => 0,
@@ -179,6 +207,7 @@ pub fn motion_state(report: &StateReport) -> i32 {
         State::Damping if report.locked && report.fault == FAULT_ESTOP => 4,
         State::Damping => 3,
         State::Lma => 5,
+        State::Ppo | State::HimLoco => 1,
     }
 }
 
@@ -193,7 +222,7 @@ pub fn result_text(code: u8) -> &'static str {
         5 => "a motor reports a fault",
         6 => "the IMU or the motors are not reporting",
         7 => "it does not know the command",
-        8 => "the LMA is not configured",
+        8 => "that controller is not configured",
         9 => "it has no estimate of its position and velocity",
         10 => "the MPC could not be started",
         _ => "unknown reason",
@@ -210,6 +239,7 @@ pub fn fault_text(code: u8) -> &'static str {
         5 => "motor fault, every motor disabled",
         6 => "the LMA kept failing",
         7 => "the body tilted too far",
+        8 => "the RL policy kept failing",
         _ => "unknown fault",
     }
 }
